@@ -5695,5 +5695,652 @@ class TestPreviousExchange(unittest.TestCase):
         self.assertIn("Previous source: Tu veux aller au ciné ce soir ?", user_envelope)
 
 
+class TestReplyContextCaption(unittest.TestCase):
+    """v1.73, notes_030 3.1: the "In reply to:" line after Reply to this."""
+
+    def test_the_caption_is_the_prefix_and_the_source(self):
+        self.assertEqual(plume.REPLY_CAPTION_PREFIX, "In reply to: ")
+        self.assertEqual(
+            plume.reply_context_caption("Tu es disponible ?"),
+            "In reply to: Tu es disponible ?",
+        )
+
+    def test_nothing_to_quote_gives_no_caption(self):
+        for value in ("", " ", "\n\t  \n", None, 7, 1.5, True, [], {}, b"Salut"):
+            self.assertEqual(plume.reply_context_caption(value), "", msg=repr(value))
+
+    def test_inner_whitespace_collapses_to_single_spaces(self):
+        self.assertEqual(
+            plume.reply_context_caption("  Salut,\n\n  ça\tva ?  "),
+            "In reply to: Salut, ça va ?",
+        )
+
+    def test_a_long_source_is_one_line_ending_with_the_ellipsis(self):
+        cap = len(plume.REPLY_CAPTION_PREFIX) + plume.REPLY_CAPTION_SOURCE_LIMIT
+        caption = plume.reply_context_caption("Bonjour tout le monde\n" * 20)
+        self.assertNotIn("\n", caption)
+        # Within the cap, not exactly on it: the cut may land after a space,
+        # which _safe_short_string trims before the ellipsis.
+        self.assertLessEqual(len(caption), cap)
+        self.assertGreaterEqual(len(caption), cap - 1)
+        self.assertTrue(caption.endswith("…"))
+        self.assertEqual(len(plume.reply_context_caption("x" * 300)), cap)
+
+    def test_a_source_at_the_cap_is_not_shortened(self):
+        source = "x" * plume.REPLY_CAPTION_SOURCE_LIMIT
+        self.assertEqual(
+            plume.reply_context_caption(source), plume.REPLY_CAPTION_PREFIX + source
+        )
+
+    def test_the_cap_is_shorter_than_the_prompt_cap(self):
+        self.assertLess(
+            plume.REPLY_CAPTION_SOURCE_LIMIT, plume.PREVIOUS_EXCHANGE_MAX_CHARS
+        )
+
+    def test_a_smaller_limit_is_honoured(self):
+        for limit in (16, 20):
+            caption = plume.reply_context_caption("y" * 100, limit=limit)
+            self.assertEqual(len(caption), len(plume.REPLY_CAPTION_PREFIX) + limit)
+            self.assertTrue(caption.endswith("…"))
+
+    def test_a_bad_limit_falls_back_to_the_default(self):
+        default = plume.reply_context_caption("z" * 200)
+        for limit in (True, False, 0, 15, -3, None, "20", 20.0, [], {}):
+            self.assertEqual(
+                plume.reply_context_caption("z" * 200, limit=limit), default,
+                msg=repr(limit),
+            )
+
+    def test_the_stored_pair_quotes_cleanly(self):
+        # What _refresh_thread_label hands over is the normalised pair's source.
+        pair = plume.normalise_previous_exchange({
+            "source": "Tu es disponible\ndemain soir ?",
+            "translation": "Are you free tomorrow evening?",
+        })
+        self.assertEqual(
+            plume.reply_context_caption(pair["source"]),
+            "In reply to: Tu es disponible demain soir ?",
+        )
+
+    def test_the_quote_is_not_in_any_status_line(self):
+        # The privacy pin: the quote is pane text, never the status bar.
+        phrase = "Tu es disponible demain soir ?"
+        caption = plume.reply_context_caption(phrase)
+        states = (
+            "ready", "translating…", "correcting English…",
+            "Retrying (2 of 4)…", "Speaking again.", "Copied.",
+            "Ready to reply.", plume.SPEECH_RATE_PITCH_NOTE,
+            plume.SIGNOFF_FRENCH_ONLY_NOTE, plume.QUICK_KEPT_DRAFT_STATUS,
+            plume.QUICK_COPY_SKIPPED_CLIPBOARD, plume.QUICK_COPY_SKIPPED_SETTINGS,
+        )
+        for backend in ("anthropic", "ollama"):
+            for state in states:
+                for count in (None, 0, len(phrase)):
+                    line = plume.format_status({"backend": backend}, count, state)
+                    self.assertNotIn(caption, line)
+                    self.assertNotIn(phrase, line)
+
+
+class TestTextingChipCaption(unittest.TestCase):
+    """v1.73, notes_030 3.2: the gloss shown while the pointer is on a chip."""
+
+    EXPECTED = {
+        "stp": "stp (please)",
+        "rdv": "rdv (appointment)",
+        "cad": "cad (that is)",
+        "bcp": "bcp (a lot)",
+        "pcq": "pcq (because)",
+        "pk": "pk (why)",
+    }
+
+    @staticmethod
+    def _row(term, gloss):
+        return ("id-" + term, term, "expansion", gloss, "Texting", "Informal", "note")
+
+    def test_each_chip_has_its_gloss(self):
+        self.assertEqual(set(self.EXPECTED), set(plume.TEXTING_SHORTCUTS))
+        for term, caption in self.EXPECTED.items():
+            self.assertEqual(plume.texting_chip_caption(term), caption)
+
+    def test_no_term_or_an_unknown_one_leaves_the_idle_words(self):
+        self.assertEqual(plume.TEXTING_CHIP_IDLE, "Shift: full form")
+        for value in (None, "", "zzz", " stp", "STP", 5, 1.5, True, [], b"stp"):
+            self.assertEqual(
+                plume.texting_chip_caption(value), plume.TEXTING_CHIP_IDLE,
+                msg=repr(value),
+            )
+
+    def test_a_catalogue_term_that_is_not_a_chip_leaves_the_idle_words(self):
+        # tkt, dsl and a+ are sign-offs, mdr an emote, slt a greeting: the
+        # catalogue knows them, the chip strip does not offer them.
+        for term in ("tkt", "dsl", "a+", "mdr", "jpp", "slt", "bjr"):
+            self.assertNotIn(term, plume.TEXTING_SHORTCUTS)
+            self.assertEqual(
+                plume.texting_chip_caption(term), plume.TEXTING_CHIP_IDLE, msg=term
+            )
+
+    def test_every_caption_is_the_first_sense_of_the_catalogue_gloss(self):
+        glosses = {record[1]: record[3] for record in plume.SLANG_CATALOGUE}
+        for term in plume.TEXTING_SHORTCUTS:
+            first = glosses[term].split("/")[0].strip()
+            self.assertEqual(
+                plume.texting_chip_caption(term), "{} ({})".format(term, first)
+            )
+
+    def test_every_caption_fits_the_cap_and_names_its_chip(self):
+        for term in plume.TEXTING_SHORTCUTS:
+            caption = plume.texting_chip_caption(term)
+            self.assertNotEqual(caption, plume.TEXTING_CHIP_IDLE)
+            self.assertTrue(caption.startswith(term + " ("))
+            self.assertLessEqual(len(caption), plume.TEXTING_CHIP_CAPTION_LIMIT)
+
+    def test_only_the_first_sense_is_used(self):
+        catalogue = (self._row("stp", "please / kindly / pray"),)
+        self.assertEqual(plume.texting_chip_caption("stp", catalogue), "stp (please)")
+
+    def test_a_caption_over_the_cap_leaves_the_idle_words(self):
+        limit = plume.TEXTING_CHIP_CAPTION_LIMIT
+        fits = "g" * (limit - len("stp ()"))
+        too_long = fits + "g"
+        self.assertEqual(
+            plume.texting_chip_caption("stp", (self._row("stp", fits),)),
+            "stp ({})".format(fits),
+        )
+        self.assertEqual(
+            len(plume.texting_chip_caption("stp", (self._row("stp", fits),))), limit
+        )
+        self.assertEqual(
+            plume.texting_chip_caption("stp", (self._row("stp", too_long),)),
+            plume.TEXTING_CHIP_IDLE,
+        )
+
+    def test_a_missing_or_blank_gloss_leaves_the_idle_words(self):
+        for gloss in ("", "  ", " / x", None, 7, ["please"]):
+            self.assertEqual(
+                plume.texting_chip_caption("stp", (self._row("stp", gloss),)),
+                plume.TEXTING_CHIP_IDLE, msg=repr(gloss),
+            )
+
+    def test_malformed_records_are_skipped_and_a_bad_catalogue_is_ignored(self):
+        catalogue = ("junk", ("stp",), None, ["stp", "stp", "x", "please"],
+                     self._row("stp", "please"))
+        self.assertEqual(plume.texting_chip_caption("stp", catalogue), "stp (please)")
+        for bad in (None, [], "stp", 5, {}):
+            self.assertEqual(
+                plume.texting_chip_caption("stp", bad), plume.TEXTING_CHIP_IDLE,
+                msg=repr(bad),
+            )
+
+    def test_the_caption_comes_from_the_catalogue_not_the_caller(self):
+        catalogue = (self._row("stp", "kindly"),)
+        self.assertEqual(plume.texting_chip_caption("stp", catalogue), "stp (kindly)")
+
+
+class TestStatusOwnsProgress(unittest.TestCase):
+    """v1.73, notes_030 3.3: the pitch note must not replace a busy status."""
+
+    CONFIG = {"backend": "ollama"}
+
+    def line(self, state):
+        return plume.format_status(self.CONFIG, 12, state)
+
+    def test_a_request_in_flight_owns_the_line(self):
+        for state in ("translating…", "correcting English…",
+                      "Retrying (2 of 4)…", "Retrying speech (1 of 3)…",
+                      "Speaking again.", "A translation is already running."):
+            self.assertTrue(plume.status_owns_progress(self.line(state)), msg=state)
+
+    def test_the_pitch_note_and_idle_lines_do_not(self):
+        for state in (plume.SPEECH_RATE_PITCH_NOTE, plume.SIGNOFF_FRENCH_ONLY_NOTE,
+                      "Copied.", "Ready to reply.", "ready",
+                      plume.QUICK_KEPT_DRAFT_STATUS, plume.QUICK_COPY_SKIPPED_CLIPBOARD):
+            self.assertFalse(plume.status_owns_progress(self.line(state)), msg=state)
+        self.assertFalse(plume.status_owns_progress(plume.format_status(self.CONFIG, 12)))
+        self.assertFalse(plume.status_owns_progress(plume.format_status(self.CONFIG, None)))
+
+    def test_both_backends_read_the_same(self):
+        for backend in ("anthropic", "ollama"):
+            busy = plume.format_status({"backend": backend}, 3, "translating…")
+            idle = plume.format_status({"backend": backend}, 3, "Copied.")
+            self.assertTrue(plume.status_owns_progress(busy))
+            self.assertFalse(plume.status_owns_progress(idle))
+
+    def test_not_a_string_or_empty_is_not_progress(self):
+        for value in (None, 5, 1.5, True, [], {}, b"translating", ""):
+            self.assertFalse(plume.status_owns_progress(value), msg=repr(value))
+
+    def test_only_the_text_after_the_last_separator_counts(self):
+        self.assertFalse(plume.status_owns_progress("translating… | 12 characters"))
+        self.assertFalse(plume.status_owns_progress("Retrying (1 of 4)… | ready"))
+        self.assertTrue(plume.status_owns_progress("a | b | translating…"))
+        self.assertTrue(plume.status_owns_progress("translating…"))
+        self.assertFalse(plume.status_owns_progress("Not translating…"))
+
+    def test_the_prefixes_are_fixed_words_the_window_really_uses(self):
+        with open(plume.__file__, "r", encoding="utf-8") as fh:
+            tree = ast.parse(fh.read())
+        literals = {
+            node.value for node in ast.walk(tree)
+            if isinstance(node, ast.Constant) and isinstance(node.value, str)
+        }
+        self.assertIsInstance(plume.SPEECH_NOTE_YIELD_PREFIXES, tuple)
+        for prefix in plume.SPEECH_NOTE_YIELD_PREFIXES:
+            self.assertTrue(prefix.strip() and "{" not in prefix and "}" not in prefix)
+            window_uses = [
+                text for text in literals
+                if text.startswith(prefix) and text != prefix
+                or text == prefix
+            ]
+            self.assertTrue(window_uses, msg="nothing in plume.py starts " + prefix)
+
+
+class _SourceGuards:
+    """Read plume.py as source for the window code this headless suite cannot
+    import (PlumeApp needs a display and CustomTkinter)."""
+
+    @classmethod
+    def setUpClass(cls):
+        with open(plume.__file__, "r", encoding="utf-8") as fh:
+            cls.tree = ast.parse(fh.read())
+        found = [
+            node for node in ast.walk(cls.tree)
+            if isinstance(node, ast.ClassDef) and node.name == "PlumeApp"
+        ]
+        assert len(found) == 1
+        cls.app = found[0]
+
+    def _method(self, name):
+        found = [
+            node for node in self.app.body
+            if isinstance(node, ast.FunctionDef) and node.name == name
+        ]
+        self.assertEqual(len(found), 1, name)
+        return found[0]
+
+    @staticmethod
+    def _nodes(scope):
+        for stmt in scope if isinstance(scope, list) else [scope]:
+            yield from ast.walk(stmt)
+
+    def _calls(self, scope):
+        calls = {}
+        for node in self._nodes(scope):
+            if isinstance(node, ast.Call):
+                target = node.func
+                name = (
+                    target.attr if isinstance(target, ast.Attribute)
+                    else getattr(target, "id", None)
+                )
+                if name:
+                    calls.setdefault(name, []).append(node.lineno)
+        return calls
+
+    def _self_assigns(self, scope, attr):
+        return [
+            node for node in self._nodes(scope)
+            if isinstance(node, ast.Assign) and any(
+                isinstance(t, ast.Attribute) and t.attr == attr
+                and isinstance(t.value, ast.Name) and t.value.id == "self"
+                for t in node.targets
+            )
+        ]
+
+    def _armed_off(self, scope):
+        return [
+            node for node in self._self_assigns(scope, "_reply_context_armed")
+            if isinstance(node.value, ast.Constant) and node.value.value is False
+        ]
+
+    def _attributes(self, scope):
+        return {n.attr for n in self._nodes(scope) if isinstance(n, ast.Attribute)}
+
+    def _calls_on(self, scope, widget):
+        """Method names called on self.<widget> inside *scope*."""
+        return [
+            node.func.attr for node in self._nodes(scope)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Attribute)
+            and node.func.value.attr == widget
+        ]
+
+
+class TestReplyCaptionWiring(_SourceGuards, unittest.TestCase):
+    """v1.73, notes_030 3.4: when the quote is armed, shown, kept and dropped."""
+
+    def test_the_quote_has_one_caller_which_paints_the_thread_label(self):
+        callers = {
+            node.name: self._calls(node)["reply_context_caption"]
+            for node in ast.walk(self.tree)
+            if isinstance(node, ast.FunctionDef)
+            and "reply_context_caption" in self._calls(node)
+        }
+        self.assertEqual(list(callers), ["_refresh_thread_label"])
+        self.assertEqual(len(callers["_refresh_thread_label"]), 1)
+
+    def test_the_quote_is_the_stored_pairs_source_not_a_read_of_the_box(self):
+        func = self._method("_refresh_thread_label")
+        call = [
+            node for node in ast.walk(func)
+            if isinstance(node, ast.Call)
+            and getattr(node.func, "id", None) == "reply_context_caption"
+        ][0]
+        self.assertEqual(len(call.args), 1)
+        source = call.args[0]
+        self.assertIsInstance(source, ast.Call)
+        self.assertEqual(source.func.attr, "get")
+        self.assertEqual(source.func.value.attr, "_previous_exchange")
+        self.assertEqual([a.value for a in source.args], ["source"])
+        self.assertNotIn("_input_text", self._calls(func))
+
+    def test_the_quote_has_its_own_label_in_the_captions_cell(self):
+        build = self._method("_build_left")
+        self.assertEqual(len(self._self_assigns(build, "reply_context_label")), 1)
+        self.assertEqual(len(self._self_assigns(build, "thread_caption_label")), 1)
+        grids = [
+            node for node in ast.walk(build)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "grid"
+            and getattr(node.func.value, "attr", None) == "reply_context_label"
+        ]
+        self.assertEqual(len(grids), 1)
+        place = {kw.arg: getattr(kw.value, "value", None) for kw in grids[0].keywords}
+        # Row 0, beside "Thread on": a row of its own left the message box 6 px
+        # high at the 1000x600 floor, and could push Translate out of view.
+        self.assertEqual((place.get("row"), place.get("column")), (0, 0))
+        self.assertNotIn("columnspan", place)
+        self.assertIn("grid_remove", self._calls_on(build, "reply_context_label"))
+
+    def test_the_quote_takes_the_captions_place_and_gives_it_back(self):
+        func = self._method("_refresh_thread_label")
+        self.assertEqual(
+            sorted(set(self._calls_on(func, "thread_caption_label"))),
+            ["grid", "grid_remove"],
+        )
+        self.assertNotIn("configure", self._calls_on(func, "thread_caption_label"))
+        self.assertEqual(
+            sorted(set(self._calls_on(func, "reply_context_label"))),
+            ["configure", "grid", "grid_remove"],
+        )
+
+    def test_the_quote_shows_only_while_armed_and_a_pair_is_stored(self):
+        func = self._method("_refresh_thread_label")
+        conditions = [
+            node.test for node in ast.walk(func)
+            if isinstance(node, ast.If) and isinstance(node.test, ast.BoolOp)
+            and isinstance(node.test.op, ast.And)
+        ]
+        self.assertEqual(len(conditions), 1)
+        self.assertEqual(
+            {getattr(value, "attr", None) for value in conditions[0].values},
+            {"_reply_context_armed", "_previous_exchange"},
+        )
+
+    def test_a_new_result_neither_rewrites_nor_restores_the_quote(self):
+        for name in ("_refresh_reply_label", "_render_result", "_clear_results"):
+            self.assertNotIn(
+                "reply_context_label", self._attributes(self._method(name)), name
+            )
+            self.assertNotIn("_reply_context_armed", self._attributes(self._method(name)), name)
+
+    def test_the_flag_starts_off(self):
+        self.assertEqual(len(self._armed_off(self._method("__init__"))), 1)
+
+    def test_reply_arms_the_quote_only_on_the_incoming_branch(self):
+        func = self._method("_apply_reply_turn")
+        branches = [
+            node for node in func.body
+            if isinstance(node, ast.If) and isinstance(node.test, ast.Name)
+            and node.test.id == "incoming"
+        ]
+        self.assertEqual(len(branches), 1)
+        armed = self._self_assigns(branches[0].body, "_reply_context_armed")
+        self.assertEqual(len(armed), 1)
+        test = armed[0].value
+        self.assertIsInstance(test, ast.Compare)
+        self.assertEqual([type(op) for op in test.ops], [ast.IsNot])
+        self.assertEqual(test.left.attr, "_previous_exchange")
+        self.assertIsNone(test.comparators[0].value)
+        self.assertEqual(len(self._armed_off(branches[0].orelse)), 1)
+        self.assertEqual(len(self._self_assigns(func, "_reply_context_armed")), 2)
+
+    def test_reply_paints_the_label_after_the_draft_is_kept_or_cleared(self):
+        func = self._method("_apply_reply_turn")
+        draft = [
+            node for node in func.body
+            if isinstance(node, ast.If) and any(
+                getattr(c.func, "id", None) == "reply_should_keep_draft"
+                for c in ast.walk(node.test) if isinstance(c, ast.Call)
+            )
+        ]
+        self.assertEqual(len(draft), 1)
+        self.assertGreater(
+            max(self._calls(func)["_refresh_thread_label"]), draft[0].end_lineno
+        )
+
+    def test_reply_never_reads_or_writes_situation(self):
+        for name in ("_reply", "_apply_reply_turn"):
+            self.assertNotIn("situation_entry", self._attributes(self._method(name)), name)
+            self.assertNotIn("_situation_text", self._calls(self._method(name)), name)
+        names = {
+            node.name for node in ast.walk(self.tree)
+            if isinstance(node, ast.FunctionDef)
+        } | {
+            node.id for node in ast.walk(self.tree) if isinstance(node, ast.Name)
+        }
+        self.assertNotIn("build_reply_situation", names)
+
+    def test_clear_drops_the_flag_before_it_paints(self):
+        func = self._method("_clear")
+        pair = [
+            node for node in self._self_assigns(func, "_previous_exchange")
+            if isinstance(node.value, ast.Constant) and node.value.value is None
+        ]
+        armed = self._armed_off(func)
+        refresh = self._calls(func)["_refresh_thread_label"]
+        self.assertEqual((len(pair), len(armed), len(refresh)), (1, 1, 1))
+        self.assertLess(pair[0].lineno, armed[0].lineno)
+        self.assertLess(armed[0].lineno, refresh[0])
+
+    def test_the_snapshot_carries_the_flag_and_undo_puts_it_back_with_the_pair(self):
+        keys = [
+            key.value for node in ast.walk(self._method("_take_clear_snapshot"))
+            if isinstance(node, ast.Dict)
+            for key in node.keys if isinstance(key, ast.Constant)
+        ]
+        self.assertIn("reply_context_armed", keys)
+        undo = self._method("_undo_clear")
+        restore = self._self_assigns(undo, "_reply_context_armed")
+        self.assertEqual(len(restore), 1)
+        self.assertIn(
+            "reply_context_armed",
+            [n.value for n in ast.walk(restore[0]) if isinstance(n, ast.Constant)],
+        )
+        refresh = self._calls(undo)["_refresh_thread_label"]
+        self.assertEqual(len(refresh), 1)  # the existing call, not a second one
+        self.assertLess(restore[0].lineno, refresh[0])
+
+    def test_reopen_drops_the_flag_but_keeps_the_pair(self):
+        func = self._method("_reopen_history_entry")
+        armed = self._armed_off(func)
+        calls = self._calls(func)
+        self.assertEqual(len(armed), 1)
+        self.assertEqual(self._self_assigns(func, "_previous_exchange"), [])
+        self.assertEqual(len(calls["_refresh_thread_label"]), 1)
+        self.assertLess(armed[0].lineno, calls["_refresh_thread_label"][0])
+        self.assertLess(calls["_refresh_thread_label"][0], calls["_render_result"][0])
+
+    def test_use_as_input_drops_the_flag_but_keeps_the_pair(self):
+        func = self._method("_use_main_as_input")
+        armed = self._armed_off(func)
+        refresh = self._calls(func)["_refresh_thread_label"]
+        self.assertEqual((len(armed), len(refresh)), (1, 1))
+        self.assertLess(armed[0].lineno, refresh[0])
+        self.assertEqual(self._self_assigns(func, "_previous_exchange"), [])
+
+    def test_a_delivered_result_ends_the_quote_before_quick_translate_re_arms_it(self):
+        func = self._method("_deliver")
+        armed = self._armed_off(func)
+        calls = self._calls(func)
+        self.assertEqual(len(armed), 1)
+        self.assertEqual(len(calls["_refresh_thread_label"]), 1)
+        self.assertLess(armed[0].lineno, calls["_refresh_thread_label"][0])
+        self.assertLess(calls["_refresh_thread_label"][0], min(calls["_render_result"]))
+        self.assertLess(
+            min(calls["_render_result"]), min(calls["_apply_reply_turn"])
+        )
+        self.assertEqual(self._self_assigns(func, "_previous_exchange"), [])
+
+    def test_workers_never_touch_the_quote_or_the_chip_hint(self):
+        workers = [
+            node for node in ast.walk(self.tree)
+            if isinstance(node, ast.FunctionDef) and node.name == "worker"
+        ]
+        self.assertGreaterEqual(len(workers), 3)
+        for worker in workers:
+            self.assertFalse(
+                self._attributes(worker) & {
+                    "_reply_context_armed", "reply_context_label",
+                    "texting_hint_label", "_refresh_thread_label",
+                },
+                msg="worker at line {}".format(worker.lineno),
+            )
+
+
+class TestTextingChipWiring(_SourceGuards, unittest.TestCase):
+    """v1.73, notes_030 3.5: the chip gloss shows on hover and nowhere else."""
+
+    def _chip_loop(self):
+        loops = [
+            node for node in ast.walk(self._method("_build_left"))
+            if isinstance(node, ast.For) and isinstance(node.iter, ast.Call)
+            and getattr(node.iter.func, "id", None) == "enumerate"
+            and any(getattr(a, "id", None) == "TEXTING_SHORTCUTS" for a in node.iter.args)
+        ]
+        self.assertEqual(len(loops), 1)
+        return loops[0]
+
+    def _chip_binds(self):
+        binds = {}
+        for node in ast.walk(self._chip_loop()):
+            if (
+                isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "bind"
+                and getattr(node.func.value, "id", None) == "chip"
+            ):
+                binds[node.args[0].value] = node.args[1]
+        return binds
+
+    def test_the_idle_words_are_written_once_and_the_old_label_is_gone(self):
+        literals = [
+            node for node in ast.walk(self.tree)
+            if isinstance(node, ast.Constant) and node.value == "Shift: full form"
+        ]
+        self.assertEqual(len(literals), 1)
+
+    def test_the_hint_is_one_stored_label_that_starts_idle(self):
+        build = self._method("_build_left")
+        made = self._self_assigns(build, "texting_hint_label")
+        self.assertEqual(len(made), 1)
+        self.assertEqual(getattr(made[0].value.func, "attr", None), "CTkLabel")
+        text = [kw.value for kw in made[0].value.keywords if kw.arg == "text"]
+        self.assertEqual([getattr(t, "id", None) for t in text], ["TEXTING_CHIP_IDLE"])
+        self.assertIn("grid", self._calls_on(build, "texting_hint_label"))
+
+    def test_each_chip_shows_its_gloss_on_enter_and_the_idle_words_on_leave(self):
+        binds = self._chip_binds()
+        self.assertEqual(sorted(binds), ["<Button-1>", "<Enter>", "<Leave>"])
+        self.assertIn("_on_texting_chip", self._calls(binds["<Button-1>"]))
+        self.assertIn("texting_chip_caption", self._calls(binds["<Enter>"]))
+        self.assertIn(
+            "TEXTING_CHIP_IDLE",
+            {n.id for n in ast.walk(binds["<Leave>"]) if isinstance(n, ast.Name)},
+        )
+        for sequence in ("<Enter>", "<Leave>"):
+            used = self._attributes(binds[sequence])
+            self.assertIn("texting_hint_label", used, sequence)
+            self.assertIn("configure", used, sequence)
+
+    def test_hovering_a_chip_never_touches_the_status_bar_or_the_draft(self):
+        binds = self._chip_binds()
+        for sequence in ("<Enter>", "<Leave>"):
+            self.assertFalse(
+                self._attributes(binds[sequence]) & {
+                    "status_label", "_refresh_status", "input_box", "advisory",
+                },
+                msg=sequence,
+            )
+            self.assertNotIn("_refresh_status", self._calls(binds[sequence]), sequence)
+
+    def test_a_click_still_inserts_and_still_stops_the_event(self):
+        click = self._method("_on_texting_chip")
+        self.assertIn("_insert_texting_shortcut", self._calls(click))
+        returns = [n for n in ast.walk(click) if isinstance(n, ast.Return)]
+        self.assertEqual([r.value.value for r in returns], ["break"])
+
+
+class TestSpeechNoteGuardWiring(_SourceGuards, unittest.TestCase):
+    """v1.73, notes_030 3.6: the rate handler leaves a busy status alone.
+    TestSpeechRateNoteWiring (v1.72) still pins the rest of the handler."""
+
+    def _handler(self):
+        return self._method("_on_speech_rate_change")
+
+    def _note_branch(self):
+        branches = [
+            node for node in ast.walk(self._handler())
+            if isinstance(node, ast.If) and isinstance(node.test, ast.Name)
+            and node.test.id == "note"
+        ]
+        self.assertEqual(len(branches), 1)
+        return branches[0]
+
+    def test_the_rate_is_saved_whether_or_not_the_note_yields(self):
+        saved = [
+            node for node in self._handler().body
+            if isinstance(node, ast.Assign)
+            and any(isinstance(t, ast.Subscript) for t in node.targets)
+            and getattr(node.value, "id", None) == "rate"
+        ]
+        self.assertEqual(len(saved), 1)  # a top-level statement: no If skips it
+        guard_line = self._calls(self._handler())["status_owns_progress"][0]
+        self.assertLess(saved[0].lineno, guard_line)
+
+    def test_the_note_waits_for_the_line_it_would_replace(self):
+        branch = self._note_branch()
+        guards = [
+            node for node in branch.body
+            if isinstance(node, ast.If) and isinstance(node.test, ast.UnaryOp)
+            and isinstance(node.test.op, ast.Not)
+            and getattr(node.test.operand.func, "id", None) == "status_owns_progress"
+        ]
+        self.assertEqual(len(guards), 1)
+        self.assertEqual(guards[0].orelse, [])
+        self.assertEqual(self._calls(guards[0].body).get("_refresh_status"), [guards[0].body[0].lineno])
+        # The only way the note reaches the status bar is through the guard.
+        self.assertEqual(len(self._calls(branch.body)["_refresh_status"]), 1)
+
+    def test_the_guard_reads_the_status_text_that_is_on_screen(self):
+        handler = self._handler()
+        current = [
+            node for node in handler.body
+            if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None) == "current"
+        ]
+        self.assertEqual(len(current), 1)
+        call = current[0].value
+        self.assertEqual(call.func.attr, "cget")
+        self.assertEqual(call.func.value.attr, "status_label")
+        self.assertEqual([a.value for a in call.args], ["text"])
+        guard = [
+            node for node in ast.walk(handler)
+            if isinstance(node, ast.Call)
+            and getattr(node.func, "id", None) == "status_owns_progress"
+        ]
+        self.assertEqual([[a.id for a in g.args] for g in guard], [["current"]])
+
+    def test_a_yielded_note_is_dropped_not_queued(self):
+        calls = self._calls(self._handler())
+        self.assertNotIn("after", calls)
+        self.assertNotIn("after_idle", calls)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

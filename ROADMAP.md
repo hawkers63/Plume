@@ -3439,6 +3439,177 @@ property of the method.
   helper's own normaliser is never reached, because the handler has
   already normalised the rate.
 
+## v1.73 — Reply says which message it answers
+
+From notes_030, the second time the brief has asked for six
+conversational features (reply context, slower speech, study decks,
+texting shorthand, retries, paste-translate-copy). The note was written
+against 1.72 and audits each one first: five were already in the window,
+and several snippets carried over from notes_029 would have undone
+behaviour that later versions locked on purpose (the quoted phrase
+written into Situation, a different `pcm_to_wav_bytes`, Anki headers on
+the byte-locked TSV, a second retry loop, Ctrl+Shift+Enter rebound).
+None of that is touched. What the audit left open is three small things
+in the window, and this release builds them.
+
+- **"In reply to:" after Reply to this.** After Reply to this the French
+  leaves the input box and the right-hand pane shows the English, so
+  nothing on the left said which sentence the empty box was answering.
+  `reply_context_caption(source, limit=80)` turns the remembered pair's
+  source into "In reply to: Tu es disponible demain soir ?": one line,
+  whitespace collapsed, an ellipsis past 80 characters, "" for anything
+  that is not a non-blank string, and the default for a limit that is
+  not an integer of at least 16. `_refresh_thread_label` paints it on a
+  new `reply_context_label`. `_reply_context_armed` is a plain
+  attribute, not a config key and not a history field, and only the Tk
+  thread touches it (a guard walks every `worker` and finds none of the
+  new names in it). `_apply_reply_turn` arms it on the incoming branch
+  when a pair exists, disarms it on the outgoing one, and repaints once
+  the draft has been kept or cleared.
+- **What the quote may touch.** Situation is neither read nor written
+  (v1.9, v1.57 and v1.63 stand) and the helper has exactly one caller:
+  no status line, title bar, advisory, dialogue or log receives it. This
+  narrows v1.51's "never echoing the remembered text itself" to "never
+  outside the working pane", which held that sentence until Reply
+  cleared the box.
+- **How long it lives.** From Reply to this until the answer is
+  translated (`_deliver`, before `_render_result`), Clear, Use as input,
+  Reopen from History, or an ordinary Reply. Quick translate's armed
+  reply runs after `_render_result`, so it puts the quote back for the
+  message it has just read. Reopen drops the flag only: the pair stays
+  until Clear, as before. Undo Clear restores the flag with the pair (the
+  snapshot gains one key), and Undo of a Clear taken while unarmed
+  leaves it off. A failed or superseded delivery changes nothing.
+  notes_030 says Reopen, Use as input and a new translation must not
+  leave a stale quote over a different result, but its insertion map
+  wires only Reopen; Use as input and `_deliver` get two lines each (the
+  flag, a repaint). If a quote that outlives the translated answer is
+  preferred, deleting that pair in `_deliver` does it.
+- **Where it sits: measured, and not where the note put it.** The note
+  adds a second row to the thread row and says to measure at 1000×600
+  first. Under a virtual display (Roboto 13) the message box is 36 px
+  high at that floor, and a row of its own costs 30 px (a one-line label
+  is 28 px, plus 2 px of padding). The box falls to 6 px, which shows no
+  line of text, and a quote of wide capitals pushes Translate 14 px
+  below the pane. The note's fallback, dropping the wrap, does not help:
+  one line already costs the full 30. So the quote takes the explanatory
+  caption's cell and hides it while the quote shows (the caption label,
+  `thread_caption_label`, is hidden and never written, so
+  `_refresh_reply_label` rewriting it cannot disturb the quote); the
+  caption returns when the quote goes. At the floor a one-line quote
+  leaves the row 28 px high (box 42 px). Two lines, which is what
+  mixed-case or all-caps French at the 80-character cap needs, leave it
+  at today's 34 px (box 36 px). Three lines of the widest capitals
+  (80 × M, W, O, Q) cost 17 px (box 19 px), and 80 × "W", four lines,
+  cost 34 px (box 2 px). Translate stays on the same pixel in every
+  case. At the default 1180×760 the box goes from 196 px to 202, 196,
+  179 and 162. The price of the choice: while the quote shows, the
+  caption that explains the button is not on screen.
+- **Chip glosses.** The six chips are 44 px wide, so "stp (please)"
+  cannot sit on a button. The grey "Shift: full form" label is now
+  `texting_hint_label`: entering a chip shows its
+  `texting_chip_caption(term)` and leaving restores the idle words. The
+  gloss is the first sense of the catalogue's English meaning
+  ("appointment / meeting" gives "rdv (appointment)"), so it is
+  catalogue text only: never the draft, never inserted or copied, and
+  never on the status bar, where a Leave would clear "translating…". A
+  term outside `TEXTING_SHORTCUTS`, a missing gloss or a caption over
+  `TEXTING_CHIP_CAPTION_LIMIT` (32) leaves the idle words; the note's
+  docstring promised the first of those but its code did not do it, so
+  the check is there. Measured at the floor the idle label is 82 px and
+  the longest caption, "rdv (appointment)", 102 px, ending 13 px
+  inside the pane; the other five are no wider than 83. The old
+  anonymous label is deleted, so the words never appear twice. Click
+  and Shift-click are untouched, and the
+  texting terms are still not compiled onto the copied translation:
+  "On se voit demain rdv" remains something Plume will not produce.
+- **The pitch note waits for a busy status.** `status_owns_progress`
+  is true when the text after the last " | " of the status line begins
+  with "translating", "correcting", "Retrying", "Speaking" or "A
+  translation is already running": the fixed lines the window really
+  sets (a guard checks each prefix against a string in the module).
+  `_on_speech_rate_change` saves the rate first, as before, then shows
+  the pitch note only when the line it would replace is not one of
+  those. It is not queued; a queued note would later erase "Copied." or
+  the sign-off refusal. The note's flat `if note and not ...` is a
+  nested `if` inside `if note:` here: the same behaviour, but the flat
+  form breaks two of v1.72's guards, which pin the handler's exact shape
+  and are untouched. This closes the cosmetic residual recorded under
+  v1.72.
+- **Left alone, as notes_030 says.** Nothing in Situation; no new
+  parameter on `pcm_to_wav_bytes` (the rate already scales the frame
+  rate, and the PCM cache ignores it); `export_history_to_tsv`,
+  `export_history_to_markdown` and the Anki golden string stay
+  byte-for-byte; `CASUAL_SIGNOFF_CATALOGUE`, `FINISHING_TOUCH_CATALOGUE`
+  and `TEXTING_SHORTCUTS` keep their members, with no runtime read of a
+  shortcuts file; `_http_post_json`, `call_anthropic`, `call_ollama` and
+  `call_elevenlabs_tts` are unchanged, so there is still one retry loop
+  and one retry arity; Ctrl+Shift+T stays Quick translate and
+  Ctrl+Shift+Enter stays Correct English. No config or history schema
+  change.
+- **Tests and checks.** 51 new headless tests (682 → 733).
+  `TestReplyContextCaption` (10): the prefix and source; nothing to
+  quote for a blank, a non-string or whitespace; inner whitespace
+  collapsed; the cap, its ellipsis and a source exactly at it; a smaller
+  limit honoured and every bad limit sent to the default; and the
+  privacy pin, that neither the caption nor the phrase is in a
+  `format_status` line for either backend, three character counts and
+  twelve states. `TestTextingChipCaption` (10): all six glosses; no
+  term, an unknown one or a catalogue term that is not a chip leaves the
+  idle words; first sense only, read from the catalogue; the
+  32-character cap to the character; a blank, missing or malformed gloss
+  or record; and a caller-supplied catalogue. `TestStatusOwnsProgress`
+  (6): the six busy lines, the pitch note and the idle lines, both
+  backends, non-strings, only the text after the last separator, and
+  every prefix found in a string in the module. `PlumeApp` is not
+  importable headlessly, so three more classes read the parsed source:
+  `TestReplyCaptionWiring` (16), `TestTextingChipWiring` (5) and
+  `TestSpeechNoteGuardWiring` (4). They pin one caller for the quote,
+  reading the stored pair and not the box; its own label in the
+  caption's cell, not a second row; the swap and the restore; the arm,
+  disarm, snapshot, Undo, Reopen, Use as input and `_deliver` handling,
+  including that `_deliver` disarms before Quick translate can re-arm;
+  Situation untouched; no worker touching the new names; the chip binds,
+  with no status-bar or draft access; and the guard, with the rate
+  saved before it and no `after` queue. 35 deliberately broken variants
+  (the quote without its prefix, a bad limit let through, the
+  membership check dropped, the cap boundary moved, the separator, a
+  prefix or the match rule of the busy test changed, the outgoing branch
+  arming, no repaint, an unconditional arm, a Situation write, the quote
+  put on the status bar, Clear, the snapshot, Undo, Reopen, Use as input
+  or `_deliver` not disarming, the quote re-armed too early, shown
+  without the flag, not giving the caption back, read from the box or
+  given its own row, no flag at start-up, a missing Leave bind, hover
+  writing the status bar, the old label kept, the guard removed, the
+  rate not saved when busy, the note queued and Normal clearing any
+  line) are each caught by at least one test: 34 by the new unit tests,
+  and the last by v1.72's own handler guard. Verified live against a
+  real `PlumeApp` under a virtual display (Linux, customtkinter 6.0.0,
+  Tk 8.6, not Windows) with config and history redirected to a temporary
+  directory and no backend called (94 checks): Reply to this quotes the
+  source and hides the caption, leaves Situation, direction and the
+  draft rule as they were, and keeps the phrase out of the title, status
+  bar and advisory; a kept draft keeps the quote; Clear, an outgoing
+  Reply, Use as input, Reopen and a delivered result end it, and a
+  failed or stale delivery does not; Undo brings it back (and does not
+  invent one); Quick translate re-arms it for the new message; a long,
+  multi-line or all-capitals source stays one cleaned line within the
+  cap; each chip's hover shows its gloss, fits inside the pane and
+  reverts, without touching the status bar or the draft, and a click
+  still inserts; and each busy status keeps its line while the rate is
+  still saved, with Copied., the sign-off refusal and ready letting the
+  note through. 26 of the 35 broken variants fail the live script too;
+  the other nine are pure-helper details, or changes the window itself
+  overwrites later in the same callback, and the unit tests pin them.
+- **Residuals.** The quote and its flag are in memory only and end with
+  the window. The caption that explains the button is hidden while the
+  quote shows. Three or more lines of the widest capitals, which French
+  prose does not produce, still cost message-box height at the 1000×600
+  floor, though Translate does not move. Measured on Linux with the
+  bundled Roboto, not re-measured on Windows. The README's "ended by
+  Clear or 'Use as input'" for the thread dates from v1.51 and is left as
+  written; the code ends the pair only in Clear.
+
 ---
 
 ### Notes on sequencing

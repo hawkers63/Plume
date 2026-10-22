@@ -101,7 +101,7 @@ except Exception:  # pragma: no cover
 # ===========================================================================
 
 APP_NAME = "Plume"
-APP_VERSION = "1.72"
+APP_VERSION = "1.73"
 APP_TITLE = "Plume \u2014 French \u2194 English conversation helper"
 # Ensure this release metadata aligns with COPYRIGHT and LICENSE.
 APP_COPYRIGHT = (
@@ -159,6 +159,33 @@ def reply_should_keep_draft(input_text, result_source) -> bool:
         return False
     source = result_source if isinstance(result_source, str) else ""
     return input_text != source
+
+
+# Reply's "In reply to:" reminder (v1.73, notes_030 2.1). One line under the
+# thread caption. Shorter than the 240-character prompt cap: this is a
+# reminder, not a second copy of the turn.
+REPLY_CAPTION_PREFIX = "In reply to: "
+REPLY_CAPTION_SOURCE_LIMIT = 80
+
+
+def reply_context_caption(source, limit=REPLY_CAPTION_SOURCE_LIMIT) -> str:
+    """One-line reminder of the French being answered, or "".
+
+    *source* must already be the remembered previous-exchange source,
+    not a fresh read of the input box. The result is for the thread
+    caption in the working pane only. Do not pass it to format_status,
+    a window title, an advisory or Situation.
+    """
+    if not isinstance(source, str):
+        return ""
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 16:
+        limit = REPLY_CAPTION_SOURCE_LIMIT
+    # Called in the body, not as a default: _safe_short_string is defined
+    # further down this module.
+    shown = _safe_short_string(source, limit)
+    if not shown:
+        return ""
+    return REPLY_CAPTION_PREFIX + shown
 
 
 # Quick translate protections (v1.68, notes_029 6). Fixed strings only: a
@@ -679,6 +706,45 @@ def texting_insert_text(term, expanded=False, catalogue=SLANG_CATALOGUE) -> str:
     raise ValueError("Choose a catalogue term.")
 
 
+# Hover caption for the texting chips (v1.73, notes_030 2.4). The chips are
+# 44 px wide, so the gloss goes on the trailing label instead. 32 characters
+# is a ceiling, not a target: the longest real caption, "rdv (appointment)",
+# is 17 and measured 102 px against the 82 px idle label at the 1000x600
+# floor (Roboto 13). Measure again before raising it.
+TEXTING_CHIP_IDLE = "Shift: full form"
+TEXTING_CHIP_CAPTION_LIMIT = 32
+
+
+def texting_chip_caption(term, catalogue=SLANG_CATALOGUE) -> str:
+    """Hover label for a texting chip, or the idle caption.
+
+    Catalogue text only. The first sense of the English gloss is used
+    so the trailing label stays one short line. A term that is not in
+    TEXTING_SHORTCUTS, or a caption that would exceed the cap, leaves
+    the idle wording in place. This string is never appended.
+    """
+    if term is None or not isinstance(term, str) or not term:
+        return TEXTING_CHIP_IDLE
+    if term not in TEXTING_SHORTCUTS:
+        return TEXTING_CHIP_IDLE
+    if not isinstance(catalogue, tuple):
+        return TEXTING_CHIP_IDLE
+    for record in catalogue:
+        if not isinstance(record, tuple) or len(record) < 4:
+            continue
+        if record[1] != term:
+            continue
+        gloss = record[3] if isinstance(record[3], str) else ""
+        short = gloss.split("/")[0].strip()
+        if not short:
+            return TEXTING_CHIP_IDLE
+        caption = "{} ({})".format(term, short)
+        if len(caption) > TEXTING_CHIP_CAPTION_LIMIT:
+            return TEXTING_CHIP_IDLE
+        return caption
+    return TEXTING_CHIP_IDLE
+
+
 def find_slang_text_widget(widget):
     """Find a CTkTextbox's underlying tk.Text child (no private attribute)."""
     if isinstance(widget, tk.Text):
@@ -945,6 +1011,26 @@ def speech_rate_note(factor) -> str:
     if normalise_speech_rate(factor) == SPEECH_RATE_NORMAL:
         return ""
     return SPEECH_RATE_PITCH_NOTE
+
+
+# Right-hand status lines an in-flight action owns (v1.73, notes_030 2.2).
+# Compared against the text after the last " | " from format_status. Fixed
+# prefixes only; none of these is built from the user's phrase.
+SPEECH_NOTE_YIELD_PREFIXES = (
+    "translating",
+    "correcting",
+    "Retrying",
+    "Speaking",
+    "A translation is already running",
+)
+
+
+def status_owns_progress(status_text) -> bool:
+    """True when the pitch note must not replace *status_text* (v1.73)."""
+    if not isinstance(status_text, str) or not status_text:
+        return False
+    right = status_text.split(" | ")[-1]
+    return right.startswith(SPEECH_NOTE_YIELD_PREFIXES)
 
 
 SPEECH_CACHE_LIMIT = 8
@@ -5995,6 +6081,7 @@ if GUI_AVAILABLE:
             self._quick_clip = None  # v1.68: clipboard text read at invocation
             self._quick_confirm_open = False  # v1.68: draft-replace dialog is up
             self._previous_exchange = None  # v1.51: one Reply pair, in memory only
+            self._reply_context_armed = False  # v1.73: "In reply to:" is showing
             self._clear_snapshot = None  # v1.53: one-level Undo Clear, in memory only
 
             # A preference retained by Clear/Undo Clear and, since v1.56,
@@ -6353,9 +6440,27 @@ if GUI_AVAILABLE:
                     "<Button-1>",
                     lambda event, t=term: self._on_texting_chip(event, t),
                 )
-            ctk.CTkLabel(
-                chips, text="Shift: full form", text_color="gray60",
-            ).grid(row=0, column=len(TEXTING_SHORTCUTS) + 1, padx=(6, 0))
+                # v1.73: the gloss goes on the trailing label while the
+                # pointer is over a chip. Not the status bar: a Leave must
+                # not clear "translating…".
+                chip.bind(
+                    "<Enter>",
+                    lambda event, t=term: self.texting_hint_label.configure(
+                        text=texting_chip_caption(t)
+                    ),
+                )
+                chip.bind(
+                    "<Leave>",
+                    lambda event: self.texting_hint_label.configure(
+                        text=TEXTING_CHIP_IDLE
+                    ),
+                )
+            self.texting_hint_label = ctk.CTkLabel(
+                chips, text=TEXTING_CHIP_IDLE, text_color="gray60",
+            )
+            self.texting_hint_label.grid(
+                row=0, column=len(TEXTING_SHORTCUTS) + 1, padx=(6, 0)
+            )
 
             buttons = ctk.CTkFrame(left, fg_color="transparent")
             buttons.grid(row=9, column=0, sticky="ew", padx=12, pady=(8, 4))
@@ -6404,6 +6509,19 @@ if GUI_AVAILABLE:
             )
             self.thread_label.grid(row=0, column=1, sticky="e", padx=(12, 0))
             self.thread_label.grid_remove()
+            # v1.73 (notes_030 2.1): which French message the empty box is
+            # answering. Its own label, not thread_caption_label, because
+            # _refresh_reply_label rewrites that text on every new result.
+            # It shares that caption's cell and takes its place while it
+            # shows, rather than adding a row: measured at the 1000x600
+            # floor, a row of its own left the message box 6 px high (36 px
+            # before) and, for wide capitals, pushed Translate out of view.
+            self.reply_context_label = ctk.CTkLabel(
+                thread_row, text="", text_color="gray60",
+                wraplength=380, justify="left", anchor="w",
+            )
+            self.reply_context_label.grid(row=0, column=0, sticky="w")
+            self.reply_context_label.grid_remove()
 
             # A second row for the two "do the work" actions, right-aligned as
             # a secondary/primary pair — the same spacer-column pattern the
@@ -6860,9 +6978,14 @@ if GUI_AVAILABLE:
             except ConfigError:
                 pass  # best-effort; the preference still applies this session
             note = speech_rate_note(rate)
+            current = self.status_label.cget("text")
             if note:
-                self._refresh_status(state=note)
-            elif SPEECH_RATE_PITCH_NOTE in self.status_label.cget("text"):
+                # v1.73: a request or replay that owns the line keeps it. The
+                # rate is saved above either way. The note is not queued: it
+                # would later erase "Copied." or the sign-off refusal.
+                if not status_owns_progress(current):
+                    self._refresh_status(state=note)
+            elif SPEECH_RATE_PITCH_NOTE in current:
                 self._refresh_status()
 
         def _speak_source(self):
@@ -7441,8 +7564,11 @@ if GUI_AVAILABLE:
             if incoming:
                 self.direction_var.set(DIR_EN_FR)
                 self._on_toolbar_change()
+                # v1.73: arm the quote only if there is a pair to quote.
+                self._reply_context_armed = self._previous_exchange is not None
             else:
                 self._swap_direction()
+                self._reply_context_armed = False
             if reply_should_keep_draft(
                 self._input_text(), self._result_source_text
             ):
@@ -7451,6 +7577,7 @@ if GUI_AVAILABLE:
                 self.input_box.delete("1.0", "end")
                 self._on_input_change()
                 self.input_box.focus_set()
+            self._refresh_thread_label()
             # A stale Quick translate (v1.60) intent must not ride in on the
             # reply draft the user is about to type.
             self._clear_quick_followup()
@@ -7479,11 +7606,29 @@ if GUI_AVAILABLE:
                 )
 
         def _refresh_thread_label(self):
-            """Show/hide the "Thread on" caption; never echoes source text."""
+            """Show/hide "Thread on" and, after Reply to this, the quote.
+
+            The quote is pane text only (v1.73, notes_030 2.1): the French
+            this pane already held, never the title, status bar or an
+            advisory. Tk thread only.
+            """
             if self._previous_exchange:
                 self.thread_label.grid()
             else:
                 self.thread_label.grid_remove()
+            caption = ""
+            if self._reply_context_armed and self._previous_exchange:
+                caption = reply_context_caption(
+                    self._previous_exchange.get("source")
+                )
+            if caption:
+                self.thread_caption_label.grid_remove()
+                self.reply_context_label.configure(text=caption)
+                self.reply_context_label.grid()
+            else:
+                self.reply_context_label.configure(text="")
+                self.reply_context_label.grid_remove()
+                self.thread_caption_label.grid()
 
         def _on_input_change(self, _event=None):
             language = FRENCH if self.direction_var.get() == DIR_FR_EN else None
@@ -7673,6 +7818,9 @@ if GUI_AVAILABLE:
                 "result_situation": self._result_situation,
                 "phrasebook_entries": [dict(item) for item in self._phrasebook_entries],
                 "previous_exchange": previous,
+                "reply_context_armed": bool(
+                    getattr(self, "_reply_context_armed", False)
+                ),
             }
 
         def _clear(self):
@@ -7707,6 +7855,7 @@ if GUI_AVAILABLE:
                 self._phrasebook_dialog._refresh_list()
                 self._phrasebook_dialog._note_cleared()
             self._previous_exchange = None
+            self._reply_context_armed = False
             self._refresh_thread_label()
             self._on_input_change()
             self._refresh_status(state="ready")
@@ -7733,6 +7882,8 @@ if GUI_AVAILABLE:
             self._previous_exchange = (
                 dict(snap["previous_exchange"]) if snap["previous_exchange"] else None
             )
+            # The quote comes back with the pair it quotes (v1.73).
+            self._reply_context_armed = bool(snap.get("reply_context_armed"))
             self._refresh_thread_label()
             self._result_source_text = snap["result_source_text"]
             self._result_situation = snap["result_situation"]
@@ -8131,6 +8282,9 @@ if GUI_AVAILABLE:
             text = self._current_main
             self._swap_direction()
             self._clear_results()
+            # v1.73: the quote answers the French it came from, not this text.
+            self._reply_context_armed = False
+            self._refresh_thread_label()
             self.input_box.delete("1.0", "end")
             self.input_box.insert("1.0", text)
             self._on_input_change()
@@ -8154,6 +8308,10 @@ if GUI_AVAILABLE:
             which would wipe the input and cards this method is about to
             fill.
             """
+            # v1.73: a quote from the live thread must not be painted across
+            # a reopened card. Only the flag goes; the pair stays until Clear.
+            self._reply_context_armed = False
+            self._refresh_thread_label()
             self._request_id += 1
             self._speech_request_id += 1
             self._speech_cache = []
@@ -8827,6 +8985,10 @@ if GUI_AVAILABLE:
                 self._clear_quick_followup()
                 return
 
+            # v1.73: a delivered result ends Reply's quote. Quick translate's
+            # armed reply, further down, puts it back for the message it read.
+            self._reply_context_armed = False
+            self._refresh_thread_label()
             self._result_source_text = snap_text
             self._result_situation = situation
             self._render_result(data)

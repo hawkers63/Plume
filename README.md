@@ -219,8 +219,12 @@ On first use of Claude, Plume shows a one-time privacy notice. Open **Settings**
   (v1.66) to insert the full form instead — `s'il te plaît`,
   `rendez-vous`, `c'est-à-dire`, `beaucoup`, `parce que`, `pourquoi` —
   read from the same catalogue as French slang…; a grey "Shift: full
-  form" hint sits at the end of the strip. Both forms refuse while the
-  direction is forced to English → French.
+  form" hint sits at the end of the strip, and while the pointer is on a
+  chip (v1.73) it names that chip instead — `stp (please)`,
+  `rdv (appointment)`, `cad (that is)`, `bcp (a lot)`, `pcq (because)`,
+  `pk (why)` — then reverts. It is a label only: never inserted, never
+  copied. Both forms refuse while the direction is forced to English →
+  French.
 - A **Phrasebook** button beside French slang…: a second, free-form local
   reference — your own source → note pairs, added as you go, **Insert**ed
   into the message at the caret or **Delete**d. Capped at 30 entries (80
@@ -268,7 +272,9 @@ On first use of Claude, Plume shows a one-time privacy notice. Open **Settings**
   lower-pitched playback rate — not studio-quality time-stretching, but
   a genuine aid for catching liaisons and elisions). Picking a slower
   rate says so on the status bar (v1.72: "Slower playback also lowers
-  the voice's pitch."), until you type or choose Normal. **Speak source**
+  the voice's pitch."), until you type or choose Normal; a translation,
+  correction, retry or replay already showing there keeps its line
+  (v1.73), and the rate is saved either way. **Speak source**
   sits beside **Copy source** so you can hear the *other* person's
   original French at your chosen rate without copying it into the input
   or swapping direction. The last eight clips are kept **in memory
@@ -403,7 +409,14 @@ Keyboard and mouse highlights:
   (you are not sending English), pins direction to English → French even
   from Auto-detect (so a short English draft can't bounce back into
   French), and still remembers the turn for "Thread on". Situation is
-  never touched either way.
+  never touched either way. Since v1.73 it also quotes the French you
+  are answering — "In reply to: Tu es disponible demain soir ?", one
+  line, trimmed to 80 characters — in the place of the grey caption
+  under the buttons, because the box itself is now empty. The quote
+  stays inside the window (never the title bar, the status bar, an
+  advisory or Situation) and goes when your answer is translated, on
+  Clear, Reopen, "Use as input" or an ordinary Reply; Undo Clear brings
+  it back with the thread.
 - Reply and "Reply to this" only clear the source box when it still holds
   the text you just translated (v1.63). If you have already started your
   answer, or pasted their next message, that text is kept and the caret
