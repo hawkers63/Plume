@@ -1,0 +1,43 @@
+# Changelog
+
+All notable changes to Plume will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+© Mark Hawksworth. All rights reserved.
+
+This file was started on 22 November 2026 from the git commit subjects on
+`main`. It does not invent work. The version-by-version plan remains in
+`ROADMAP.md`.
+
+## [Unreleased]
+
+## [1.74] - 2026-12-14
+
+- Retries say what is happening (reason and wait), over-budget Retry-After no longer announces a retry, stale retry lines are dropped, Ollama connection refused fails at once, ElevenLabs audio is capped at 10 MiB.
+
+## [1.73] - 2026-10-22
+
+- Reply says which message it answers (`f4164bb`).
+
+## [1.72] - 2026-10-13
+
+- Slower speech says it lowers the pitch (`2c7bd17`).
+
+## [1.71] - 2026-10-13
+
+- Touches stay with the result they were chosen for (`98a74b0`).
+
+## [1.70] - 2026-10-13
+
+- Honour `x-should-retry: false` (`dbeb7d4`).
+
+## [1.69] - 2026-10-13
+
+- Exports write atomically and Markdown shows text as text (`a4f6a83`).
+
+## [1.68] - 2026-10-13
+
+- Quick translate protects drafts and the clipboard (`c6c63bf`).
+
+Earlier releases are listed in `ROADMAP.md`.

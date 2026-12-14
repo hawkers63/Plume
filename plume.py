@@ -1033,7 +1033,49 @@ def status_owns_progress(status_text) -> bool:
     return right.startswith(SPEECH_NOTE_YIELD_PREFIXES)
 
 
+# Retry status line (v1.74, notes_031 F5). Fixed vocabulary only: no text
+# from the phrase, the response body or an exception ever reaches it.
+_RETRY_REASON_TEXT = {
+    "http_429": "HTTP 429 (rate limited)",
+    "http_5xx": "server error",
+    "network": "connection dropped",
+    "timeout": "no response in time",
+}
+
+
+def retry_reason_for_code(code) -> str:
+    """Map an HTTP status to a _RETRY_REASON_TEXT key (v1.74)."""
+    if code == 429:
+        return "http_429"
+    return "http_5xx"
+
+
+def format_retry_status(service, attempt, attempts, reason, wait) -> str:
+    """Status text for a retry about to be waited out (v1.74).
+
+    e.g. "Retrying Claude API (2 of 4): HTTP 429 (rate limited), waiting 2 s…".
+    Starts with "Retrying" so status_owns_progress keeps the pitch note off it.
+    """
+    try:
+        seconds = max(0, int(round(float(wait))))
+    except (TypeError, ValueError, OverflowError):
+        seconds = 0
+    return "Retrying {} ({} of {}): {}, waiting {} s…".format(
+        service if isinstance(service, str) and service else "backend",
+        attempt, attempts,
+        _RETRY_REASON_TEXT.get(reason, "temporary problem"),
+        seconds,
+    )
+
+
+def _backend_label(snapshot) -> str:
+    """Fixed display name of the configured backend (v1.74)."""
+    backend = snapshot.get("backend") if isinstance(snapshot, dict) else None
+    return {"anthropic": "Claude API", "ollama": "Ollama"}.get(backend, "backend")
+
+
 SPEECH_CACHE_LIMIT = 8
+ELEVENLABS_MAX_AUDIO_BYTES = 10 * 1024 * 1024
 
 
 def speech_cache_key(voice_id, model_id, text) -> tuple:
@@ -3280,7 +3322,8 @@ def _server_forbids_retry(headers) -> bool:
 
 def _http_post_json(url, payload, headers, timeout, service_name="backend",
                      max_attempts=HTTP_MAX_ATTEMPTS, retryable_codes=None,
-                     max_retry_wait=30.0, cancel_event=None, on_retry=None):
+                     max_retry_wait=30.0, cancel_event=None, on_retry=None,
+                     on_retry_detail=None, fail_fast_connection_refused=False):
     """POST *payload* as JSON and return the decoded JSON response.
 
     Retries transient failures (by default 429/502/503/504, dropped
@@ -3316,6 +3359,14 @@ def _http_post_json(url, payload, headers, timeout, service_name="backend",
     It exists purely to let the caller surface retry progress (a silent
     status bar otherwise makes a 429 look like a hang); any exception it
     raises is swallowed so a status-bar failure can never abort a retry.
+
+    *on_retry_detail* (v1.74), if given, is called after *on_retry* as
+    on_retry_detail(next_attempt, attempts, reason, wait_seconds), where
+    *reason* is a _RETRY_REASON_TEXT key. Both callbacks now run only once
+    the wait is known to fit max_retry_wait, so a refused Retry-After never
+    announces a retry that will not happen. With
+    *fail_fast_connection_refused* a refused connection (nothing listening,
+    e.g. Ollama not started) fails at once instead of being retried.
     """
     codes = HTTP_RETRYABLE_CODES if retryable_codes is None else retryable_codes
     data = json.dumps(payload).encode("utf-8")
@@ -3326,14 +3377,7 @@ def _http_post_json(url, payload, headers, timeout, service_name="backend",
     def cancelled() -> bool:
         return cancel_event is not None and cancel_event.is_set()
 
-    def _notify_retry(attempt):
-        if on_retry is not None:
-            try:
-                on_retry(attempt + 2, attempts)
-            except Exception:
-                pass
-
-    def wait_or_give_up(attempt, retry_after=None):
+    def wait_or_give_up(attempt, retry_after=None, reason="network"):
         """Sleep for the next backoff delay, or raise if it blows the budget."""
         nonlocal waited
         if cancelled():
@@ -3344,6 +3388,16 @@ def _http_post_json(url, payload, headers, timeout, service_name="backend",
                 "{} needs a longer pause than this app allows. Please retry "
                 "later.".format(service_name)
             )
+        if on_retry is not None:
+            try:
+                on_retry(attempt + 2, attempts)
+            except Exception:
+                pass
+        if on_retry_detail is not None:
+            try:
+                on_retry_detail(attempt + 2, attempts, reason, delay)
+            except Exception:
+                pass
         if cancel_event is None:
             time.sleep(delay)
         elif cancel_event.wait(delay):
@@ -3384,8 +3438,7 @@ def _http_post_json(url, payload, headers, timeout, service_name="backend",
             except Exception:
                 pass
             if exc.code in codes and attempt < attempts - 1 and not server_forbids_retry:
-                _notify_retry(attempt)
-                wait_or_give_up(attempt, retry_after)
+                wait_or_give_up(attempt, retry_after, retry_reason_for_code(exc.code))
                 continue
             raise BackendError(_friendly_http_message(exc.code, service_name))
         except ssl.SSLError:
@@ -3407,9 +3460,12 @@ def _http_post_json(url, payload, headers, timeout, service_name="backend",
                 "Could not reach the translation backend. Please check your "
                 "connection and try again."
             )
+            if fail_fast_connection_refused and isinstance(
+                exc.reason, ConnectionRefusedError
+            ):
+                raise BackendError(last_network_message)
             if attempt < attempts - 1:
-                _notify_retry(attempt)
-                wait_or_give_up(attempt)
+                wait_or_give_up(attempt, None, "network")
                 continue
             raise BackendError(last_network_message)
         except _TRANSIENT_RESPONSE_ERRORS:
@@ -3417,8 +3473,7 @@ def _http_post_json(url, payload, headers, timeout, service_name="backend",
                 "The translation backend did not respond in time. Please try again."
             )
             if attempt < attempts - 1:
-                _notify_retry(attempt)
-                wait_or_give_up(attempt)
+                wait_or_give_up(attempt, None, "timeout")
                 continue
             raise BackendError(last_network_message)
     else:  # pragma: no cover - defensive; every branch above raises or continues
@@ -3489,6 +3544,7 @@ def call_anthropic(config_snapshot, system_prompt, user_text):
         retryable_codes=HTTP_RETRYABLE_CODES | {529},
         cancel_event=config_snapshot.get("_cancel_event"),
         on_retry=config_snapshot.get("_on_retry"),
+        on_retry_detail=config_snapshot.get("_on_retry_detail"),
     )
     return _anthropic_text_from_response(data)
 
@@ -3531,6 +3587,8 @@ def call_ollama(config_snapshot, system_prompt, user_text):
             url, payload, headers, OLLAMA_TIMEOUT, service_name="Ollama",
             cancel_event=config_snapshot.get("_cancel_event"),
             on_retry=config_snapshot.get("_on_retry"),
+            on_retry_detail=config_snapshot.get("_on_retry_detail"),
+            fail_fast_connection_refused=True,
         )
     except BackendError as exc:
         # Give a more specific hint for the common "Ollama not running" case.
@@ -3758,7 +3816,10 @@ def call_elevenlabs_tts(config_snapshot, text: str) -> bytes:
         request = urllib.request.Request(url, data=payload, headers=headers, method="POST")
         try:
             with urllib.request.urlopen(request, timeout=ELEVENLABS_TIMEOUT) as response:
-                return response.read()
+                audio = response.read(ELEVENLABS_MAX_AUDIO_BYTES + 1)
+            if len(audio) > ELEVENLABS_MAX_AUDIO_BYTES:
+                raise BackendError("The speech audio exceeds the size limit.")
+            return audio
         except urllib.error.HTTPError as exc:
             retry_after = None
             try:
@@ -7644,7 +7705,7 @@ if GUI_AVAILABLE:
                 text=format_status(self.config_data, len(self._input_text()), state)
             )
 
-        def _schedule_status(self, state: str) -> None:
+        def _schedule_status(self, state: str, request_id=None, speech=False) -> None:
             """Worker-thread-safe status update (v1.59, notes_026 2.C).
 
             *state* must never contain the submitted phrase — unlike
@@ -7656,6 +7717,12 @@ if GUI_AVAILABLE:
             """
             def _apply():
                 try:
+                    # v1.74: a retry line from a superseded request must not
+                    # overwrite the current one's status.
+                    if request_id is not None and request_id != (
+                        self._speech_request_id if speech else self._request_id
+                    ):
+                        return
                     if self.winfo_exists():
                         self._refresh_status(state=state)
                 except tk.TclError:  # pragma: no cover - window closed
@@ -8417,6 +8484,12 @@ if GUI_AVAILABLE:
             self._speech_request_id += 1
             speech_request_id = self._speech_request_id
             snapshot["_cancel_event"] = self._new_speech_cancel()
+            snapshot["_on_retry_detail"] = (
+                lambda n, m, reason, wait, _rid=speech_request_id: self._schedule_status(
+                    format_retry_status("ElevenLabs", n, m, reason, wait),
+                    request_id=_rid, speech=True,
+                )
+            )
 
             def worker():
                 try:
@@ -8747,6 +8820,14 @@ if GUI_AVAILABLE:
 
             self._request_id += 1
             rid = self._request_id
+            snapshot["_on_retry_detail"] = (
+                lambda n, m, reason, wait, _rid=rid: self._schedule_status(
+                    format_retry_status(
+                        _backend_label(snapshot), n, m, reason, wait
+                    ),
+                    request_id=_rid,
+                )
+            )
             snapshot["_cancel_event"] = self._new_http_cancel()
             self.translate_btn.configure(state="disabled", text="Translate")
             self.correct_btn.configure(state="disabled", text="Correcting…")
@@ -8923,6 +9004,14 @@ if GUI_AVAILABLE:
 
             self._request_id += 1
             rid = self._request_id
+            snapshot["_on_retry_detail"] = (
+                lambda n, m, reason, wait, _rid=rid: self._schedule_status(
+                    format_retry_status(
+                        _backend_label(snapshot), n, m, reason, wait
+                    ),
+                    request_id=_rid,
+                )
+            )
             snapshot["_cancel_event"] = self._new_http_cancel()
 
             self.translate_btn.configure(state="disabled", text="Translating\u2026")

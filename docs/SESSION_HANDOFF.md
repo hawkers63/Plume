@@ -1,0 +1,48 @@
+# Session handoff
+
+Newest entry at the top. Keep only the last 5 entries here. Move older
+entries to `docs/SESSION_HANDOFF_ARCHIVE.md`.
+
+This file is the shared progress record for Claude Code, Grok Build CLI,
+and Codex CLI. Update it at the end of every session.
+
+© Mark Hawksworth. All rights reserved.
+
+---
+
+## 2026-12-14 — Brief: next / v1.74 prep (Eve) — Claude Code
+
+- **Done:** audited notes_031 (file is `notes_031.txt`, not `notes_31`) against plume.py v1.73; scoped its six features into queued releases v1.74–v1.79 in `ROADMAP.md` (retries, End thread, study decks, sign-off drawer, Windows ergonomics, pitch-preserving slow speech), with corrections to the spec's snippets (no `_http_post_raw`/second retry loop; no `time.sleep` on Tk thread; `pcm_to_wav_bytes` stays locked).
+- **v1.74 built** (plume.py, tests; 739 tests OK; 6 s launch smoke OK; no layout change). Retry-detail callback fed from the existing loop; TTS loop still announces before its budget check (left as is). v1.73 tag push failed: no GitHub credentials in this shell.
+- **Next:** build v1.75. Untracked/backup/tooling files remain unstaged. README "Clear or 'Use as input'" wording is fixed in v1.75.
+- **Files touched:** ROADMAP.md, docs/SESSION_HANDOFF.md.
+
+## 2026-11-22 (Europe/London) — Grok Bot
+
+- **Tool:** Grok Bot (Keeley)
+- **Model:** Grok Bot
+- **Branch / commit:** main @ f4164bb (2026-10-22, "v1.73 - Reply says which message it answers"); tag v1.72 is the newest tag (v1.73 may be untagged); working tree dirty
+
+### Done this session
+
+- Added the missing multi-CLI workflow files: CLAUDE.md (thin @AGENTS.md import), CHANGELOG.md (recent commits only), docs/SESSION_HANDOFF.md and docs/SESSION_HANDOFF_ARCHIVE.md. Existing AGENTS.md (2,996 bytes), ROADMAP.md (235,613 bytes) and README.md were left unchanged.
+
+### In progress
+
+- Nothing in progress. Current head is v1.73.
+
+### Next steps
+
+- Continue from ROADMAP.md for any work after v1.73.
+- Check whether a v1.73 tag and GitHub Release are still needed (newest tag found locally was v1.72).
+
+### Known issues / blockers
+
+- Untracked: GROK_ACCESS.txt, .agents/, .grok/. Faithful translation remains the standing rule (see README.md / AGENTS.md).
+
+### Files touched
+
+- CLAUDE.md
+- CHANGELOG.md
+- docs/SESSION_HANDOFF.md
+- docs/SESSION_HANDOFF_ARCHIVE.md

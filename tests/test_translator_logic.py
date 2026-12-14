@@ -2636,7 +2636,7 @@ class TestElevenLabsTTS(unittest.TestCase):
                 return self_inner
             def __exit__(self_inner, *a):
                 return False
-            def read(self_inner):
+            def read(self_inner, size=-1):
                 return b"\x01\x02\x03\x04"  # stand-in for raw PCM audio
 
         with mock.patch("urllib.request.urlopen", return_value=_Resp()):
@@ -6340,6 +6340,72 @@ class TestSpeechNoteGuardWiring(_SourceGuards, unittest.TestCase):
         calls = self._calls(self._handler())
         self.assertNotIn("after", calls)
         self.assertNotIn("after_idle", calls)
+
+
+class TestRetryResilienceV174(unittest.TestCase):
+    """v1.74 (notes_031 F5): retry status, refusal fast-fail, bounded audio."""
+
+    def _err(self, code, headers=None):
+        return urllib.error.HTTPError("http://x", code, "e", headers or {}, io.BytesIO(b""))
+
+    def _post(self, side_effect, **kw):
+        with mock.patch.object(plume.urllib.request, "urlopen", side_effect=side_effect) as m, \
+                mock.patch.object(plume.time, "sleep"):
+            try:
+                plume._http_post_json("http://x", {}, {}, 5, **kw)
+                error = None
+            except plume.BackendError as exc:
+                error = exc
+        return m.call_count, error
+
+    def test_format_retry_status(self):
+        text = plume.format_retry_status("Claude API", 2, 4, "http_429", 1.8)
+        self.assertTrue(text.startswith("Retrying"))
+        self.assertIn("HTTP 429", text)
+        self.assertIn("2 s", text)
+        self.assertTrue(plume.status_owns_progress("12 chars | " + text))
+        self.assertIn("temporary problem", plume.format_retry_status("x", 2, 4, "??", "bad"))
+
+    def test_retry_after_over_budget_never_announces(self):
+        seen = []
+        _, error = self._post(
+            [self._err(429, {"Retry-After": "999"})], max_retry_wait=30.0,
+            on_retry=lambda *a: seen.append(a), on_retry_detail=lambda *a: seen.append(a),
+        )
+        self.assertIsNotNone(error)
+        self.assertEqual(seen, [])
+
+    def test_detail_callback_gets_reason_and_wait(self):
+        seen = []
+        ok = mock.MagicMock()
+        ok.__enter__.return_value.read.return_value = b"{}"
+        calls, error = self._post(
+            [self._err(429, {"Retry-After": "2"}), ok],
+            on_retry_detail=lambda *a: seen.append(a),
+        )
+        self.assertIsNone(error)
+        self.assertEqual(calls, 2)
+        self.assertEqual(seen[0][:3], (2, plume.HTTP_MAX_ATTEMPTS, "http_429"))
+
+    def test_connection_refused_fails_fast_only_when_asked(self):
+        refused = urllib.error.URLError(ConnectionRefusedError())
+        calls, error = self._post([refused] * 4, fail_fast_connection_refused=True)
+        self.assertEqual(calls, 1)
+        self.assertIsNotNone(error)
+        calls, _ = self._post([refused] * 4)
+        self.assertEqual(calls, plume.HTTP_MAX_ATTEMPTS)
+
+    def test_oversized_tts_audio_is_refused(self):
+        resp = mock.MagicMock()
+        resp.__enter__.return_value.read.return_value = b"x" * (plume.ELEVENLABS_MAX_AUDIO_BYTES + 1)
+        with mock.patch.object(plume.urllib.request, "urlopen", return_value=resp):
+            with self.assertRaises(plume.BackendError):
+                plume.call_elevenlabs_tts({"elevenlabs_api_key": "k"}, "bonjour")
+
+    def test_stale_retry_status_is_dropped(self):
+        src = open(os.path.join(os.path.dirname(plume.__file__), "plume.py"), encoding="utf-8").read()
+        self.assertIn("request_id != (", src)
+        self.assertIn("_rid=rid", src)
 
 
 if __name__ == "__main__":
