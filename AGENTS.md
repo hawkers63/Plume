@@ -11,6 +11,11 @@ tests, documentation, icons and compiled builds may not be copied or
 altered for any other product without Mark Hawksworth's express
 permission. Canonical remote: `https://github.com/hawkers63/Plume`.
 
+## Session protocol
+
+1. **Brief in the handoff.** Eve writes the session brief as the newest entry at the top of `docs/SESSION_HANDOFF.md`, under a header such as `## <date> — Brief: <version/session> (Eve)`. At the end of the session, write your summary directly beneath that brief in the same entry (done, in progress, next steps, issues, files touched, branch or commit). If there is no brief, add a new top entry. Keep only the last 5 live entries; move older ones, still newest first, to `docs/SESSION_HANDOFF_ARCHIVE.md`.
+2. **Lean reading at kick-off.** Read `AGENTS.md`, then only the newest `docs/SESSION_HANDOFF.md` entry (the brief) and the files it names. Do not read the whole `ROADMAP.md`, the archives or the history unless the brief asks for them.
+
 # Core Technologies & Architecture
 
 * **Python 3.10+**, CustomTkinter and Tkinter.

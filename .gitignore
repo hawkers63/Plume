@@ -31,3 +31,19 @@ grok_bot_repo_steward.md
 
 # Local working notes - stay on this machine only; never commit to GitHub.
 notes/
+
+# Local backups of project docs - stay on this machine only.
+*.backup-*.md
+
+# Local CLI tool skill copies (.claude/ is already ignored above).
+.agents/
+.grok/
+
+# Local Grok Build launcher access switch - machine-specific.
+GROK_ACCESS.txt
+
+# Per-machine Claude notes.
+CLAUDE.local.md
+
+# Local handoff archive - kept on disk, never committed.
+docs/SESSION_HANDOFF_ARCHIVE.md
