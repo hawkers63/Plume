@@ -12,6 +12,10 @@ This file was started on 22 November 2026 from the git commit subjects on
 
 ## [Unreleased]
 
+## [1.78] - 2026-12-15
+
+- Windows ergonomics: Ctrl+Shift+T from Plume's own dialogs is no longer dropped, a busy clipboard is retried without freezing the window and reports "Clipboard is empty or busy.", opt-in quiet Quick translate (Settings) for a hidden window, a tray "Quick translate clipboard" item, and an F1 / Ctrl+/ keyboard shortcut list.
+
 ## [1.77] - 2026-12-15
 
 - Sign-offs & tags drawer (closed by default, remembered), three new sign-offs (bon courage, à toute, bisous), texting chips greyed out with "French source only" in English → French. `APP_VERSION` now reads 1.77 (it had stayed at 1.73 through v1.74–v1.76).

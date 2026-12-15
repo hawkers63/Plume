@@ -6539,5 +6539,44 @@ class TestSignoffDrawerV177(unittest.TestCase):
         self.assertIn("self._refresh_texting_chips_state()\n            self._refresh_status()", src)
 
 
+class TestWindowsErgonomicsV178(unittest.TestCase):
+    """v1.78 (notes_031 F6): focus fix, quiet Quick translate, tray item, F1."""
+
+    def test_config_default(self):
+        self.assertIs(plume.DEFAULT_CONFIG["quick_translate_quiet"], False)
+
+    def test_shortcuts_reference_lists_the_chords(self):
+        keys = " ".join(k for k, _a in plume.KEYBOARD_SHORTCUTS)
+        for chord in ("Ctrl+Enter", "Ctrl+Shift+Enter", "Ctrl+Shift+R",
+                      "Ctrl+Shift+T", "Ctrl+Shift+Z", "Ctrl+Shift+P", "F1"):
+            self.assertIn(chord, keys)
+
+    def test_focus_check_requires_this_toplevel(self):
+        src = _read_plume_source()
+        self.assertIn("widget.winfo_toplevel() is self", src)
+        self.assertNotIn("and self.focus_displayof() is not None", src)
+
+    def test_clipboard_retries_use_after_not_sleep(self):
+        src = _read_plume_source()
+        start = src.index("def _clipboard_read_safe")
+        body = src[start:src.index("def _quick_translate_with_clip", start)]
+        self.assertIn("self.after(", body)
+        self.assertNotIn("sleep", body)
+
+    def test_quiet_mode_reveals_only_when_needed(self):
+        src = _read_plume_source()
+        self.assertIn("and not self.winfo_viewable()", src)
+        start = src.index("def _quick_translate_with_clip")
+        body = src[start:src.index("def _poll_restore_hotkey", start)]
+        self.assertGreaterEqual(body.count("reveal()"), 4)
+        self.assertIn("QUICK_CLIPBOARD_BUSY_STATUS", body)
+
+    def test_tray_item_and_bindings(self):
+        src = _read_plume_source()
+        self.assertIn('"Quick translate clipboard", self._tray_quick_translate', src)
+        self.assertIn('self.bind("<F1>", self._shortcuts_shortcut)', src)
+        self.assertIn('self.bind("<Control-slash>", self._shortcuts_shortcut)', src)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -11,7 +11,7 @@ protection; changes reviewed and pushed manually per `AGENTS.md` (no auto-push).
 
 ---
 
-**Current shipped version:** `v1.77` (Tidier sign-offs). `v1.78`–`v1.79` are queued below (from notes_031, audited against `plume.py` v1.73).
+**Current shipped version:** `v1.78` (Windows ergonomics). `v1.79` are queued below (from notes_031, audited against `plume.py` v1.73).
 
 > **Archive:** Full release specs (`v1.1` through `v1.73`) and sequencing notes live verbatim in [`ROADMAP_ARCHIVE.md`](ROADMAP_ARCHIVE.md).
 
@@ -50,7 +50,7 @@ not drop-ins; each release below lists the corrections they need.
   (`show_signoff_drawer`, default False); add `bon courage`, `à toute`, `bisous`
   to `CASUAL_SIGNOFF_CATALOGUE`; disable texting chips in EN→FR with hint
   "French source only". Check 920×600 and 1000×600.
-- **v1.78 — Windows ergonomics.** F6. Restore-hotkey focus fix, `quick_translate_quiet`
+- **v1.78 — Windows ergonomics.** *Built* (read helper only; the write helper was not needed, the existing copy path is unchanged). F6. Restore-hotkey focus fix, `quick_translate_quiet`
   (default False), tray "Quick translate clipboard", `ShortcutsDialog` on `F1`/`Ctrl+/`.
   **Correction:** the snippet's clipboard helpers call `time.sleep` on the Tk thread;
   use `after()`-based retries instead.

@@ -101,7 +101,7 @@ except Exception:  # pragma: no cover
 # ===========================================================================
 
 APP_NAME = "Plume"
-APP_VERSION = "1.77"
+APP_VERSION = "1.78"
 APP_TITLE = "Plume \u2014 French \u2194 English conversation helper"
 # Ensure this release metadata aligns with COPYRIGHT and LICENSE.
 APP_COPYRIGHT = (
@@ -721,6 +721,22 @@ TEXTING_CHIP_IDLE = "Shift: full form"
 TEXTING_CHIP_FRENCH_ONLY = "French source only"
 
 
+# Quick translate (v1.78, notes_031 F6).
+QUICK_CLIPBOARD_BUSY_STATUS = "Clipboard is empty or busy."
+
+# (keys, what it does) for the F1 reference. Fixed text, read-only.
+KEYBOARD_SHORTCUTS = (
+    ("Ctrl+Enter", "Translate"),
+    ("Ctrl+Shift+Enter", "Correct English, then translate"),
+    ("Ctrl+Shift+R", "Reply (Reply to this after incoming French)"),
+    ("Ctrl+Shift+T", "Quick translate the clipboard"),
+    ("Ctrl+Shift+Z", "Undo Clear"),
+    ("Shift+Click", "Texting chip: insert the full form"),
+    ("F1 or Ctrl+/", "This list"),
+    ("Ctrl+Shift+P", "Restore Plume from the tray (opt-in, system-wide)"),
+)
+
+
 def texting_chips_enabled(direction) -> bool:
     """The chips insert French shorthand, so English -> French turns them off."""
     return direction != DIR_EN_FR
@@ -1206,6 +1222,7 @@ DEFAULT_CONFIG = {
     "lowercase_output": False,
     "speech_rate": SPEECH_RATE_NORMAL,
     "show_signoff_drawer": False,
+    "quick_translate_quiet": False,
     "quick_translate_hotkey": False,
 }
 
@@ -1331,6 +1348,7 @@ def load_config():
     config["lowercase_output"] = bool(config.get("lowercase_output"))
     config["speech_rate"] = normalise_speech_rate(config.get("speech_rate"))
     config["show_signoff_drawer"] = bool(config.get("show_signoff_drawer"))
+    config["quick_translate_quiet"] = bool(config.get("quick_translate_quiet"))
     config["quick_translate_hotkey"] = bool(config.get("quick_translate_hotkey"))
 
     return config, None
@@ -4835,6 +4853,16 @@ if GUI_AVAILABLE:
             )
             quick_hotkey_box.grid(row=row, column=0, sticky="w", **pad)
             row += 1
+            self.quick_quiet_var = ctk.BooleanVar(
+                value=bool(self._config.get("quick_translate_quiet"))
+            )
+            ctk.CTkCheckBox(
+                body,
+                text="Quick translate stays in the background while Plume is "
+                     "hidden (tray notice instead of opening the window)",
+                variable=self.quick_quiet_var,
+            ).grid(row=row, column=0, sticky="w", **pad)
+            row += 1
             if not _restore_hotkey_available():
                 quick_hotkey_box.configure(state="disabled")
                 ctk.CTkLabel(
@@ -4992,6 +5020,7 @@ if GUI_AVAILABLE:
             self._config["restore_hotkey"] = (
                 bool(self.restore_hotkey_var.get()) and _restore_hotkey_available()
             )
+            self._config["quick_translate_quiet"] = bool(self.quick_quiet_var.get())
             self._config["quick_translate_hotkey"] = (
                 bool(self.quick_hotkey_var.get()) and _restore_hotkey_available()
             )
@@ -6264,6 +6293,40 @@ if GUI_AVAILABLE:
                 self._refresh_list()
                 self.notice.configure(text="Removed.")
 
+    class ShortcutsDialog(ctk.CTkToplevel):
+        """Read-only keyboard shortcut reference (v1.78, notes_031 F6)."""
+
+        def __init__(self, master):
+            super().__init__(master)
+            self.title("{} — Keyboard shortcuts".format(APP_NAME))
+            self.geometry("460x330")
+            self.resizable(False, False)
+            self.transient(master)
+            self.grid_columnconfigure(1, weight=1)
+            for row, (keys, action) in enumerate(KEYBOARD_SHORTCUTS):
+                ctk.CTkLabel(
+                    self, text=keys, font=ctk.CTkFont(weight="bold"), anchor="w",
+                ).grid(row=row, column=0, sticky="w", padx=(16, 12), pady=(10 if row == 0 else 2, 2))
+                ctk.CTkLabel(
+                    self, text=action, text_color="gray70", anchor="w",
+                    wraplength=270, justify="left",
+                ).grid(row=row, column=1, sticky="w", padx=(0, 16), pady=(10 if row == 0 else 2, 2))
+            ctk.CTkButton(
+                self, text="Close", width=80, command=self.destroy,
+            ).grid(row=len(KEYBOARD_SHORTCUTS), column=0, columnspan=2, pady=12)
+            self.bind("<Escape>", lambda _e: self.destroy())
+            self.after_idle(self._present)
+
+        def _present(self):
+            try:
+                if bool(self.master.config_data.get("always_on_top")):
+                    self.attributes("-topmost", True)
+                self.lift()
+                self.focus_set()
+            except tk.TclError:
+                pass
+
+
     class PlumeApp(ctk.CTk):
         def __init__(self):
             super().__init__()
@@ -6295,6 +6358,8 @@ if GUI_AVAILABLE:
             self._quick_incoming_reply = False  # v1.63: Quick translate arms Reply
             self._quick_clip = None  # v1.68: clipboard text read at invocation
             self._quick_confirm_open = False  # v1.68: draft-replace dialog is up
+            self._quick_quiet_run = False  # v1.78: this Quick run began hidden
+            self._shortcuts_dialog = None  # v1.78: the F1 reference window
             self._previous_exchange = None  # v1.51: one Reply pair, in memory only
             self._reply_context_armed = False  # v1.73: "In reply to:" is showing
             self._clear_snapshot = None  # v1.53: one-level Undo Clear, in memory only
@@ -7120,6 +7185,9 @@ if GUI_AVAILABLE:
             # Reply (v1.75): same window-level binding style.
             self.bind("<Control-Shift-r>", self._reply_shortcut)
             self.bind("<Control-Shift-R>", self._reply_shortcut)
+            # Shortcut reference (v1.78).
+            self.bind("<F1>", self._shortcuts_shortcut)
+            self.bind("<Control-slash>", self._shortcuts_shortcut)
 
         def _quick_translate_shortcut(self, event):
             self._quick_translate_from_clipboard()
@@ -7804,6 +7872,7 @@ if GUI_AVAILABLE:
             """Drop both Quick translate follow-ups (auto-copy, incoming reply)."""
             self._auto_copy_on_deliver = False
             self._quick_incoming_reply = False
+            self._quick_quiet_run = False
             self._quick_clip = None
 
         def _focus_input_end(self):
@@ -7889,6 +7958,15 @@ if GUI_AVAILABLE:
             self._reopen_history_entry(entry)
             if self._current_main:
                 self._reply()
+
+        def _shortcuts_shortcut(self, event=None):
+            existing = self._shortcuts_dialog
+            if existing is not None and existing.winfo_exists():
+                existing.lift()
+                existing.focus_set()
+            else:
+                self._shortcuts_dialog = ShortcutsDialog(self)
+            return "break"
 
         def _reply_shortcut(self, event=None):
             """Ctrl+Shift+R: Reply, when the button would be usable (v1.75)."""
@@ -8294,6 +8372,7 @@ if GUI_AVAILABLE:
             menu = _pystray.Menu(
                 _pystray.MenuItem("Show Plume", self._tray_show, default=True),
                 _pystray.MenuItem("Show and paste clipboard", self._tray_paste),
+                _pystray.MenuItem("Quick translate clipboard", self._tray_quick_translate),
                 _pystray.MenuItem("Quit", self._tray_quit),
             )
             self._tray_icon = _pystray.Icon(APP_NAME, image, APP_NAME, menu)
@@ -8365,21 +8444,62 @@ if GUI_AVAILABLE:
                 # runs while the confirm below is up; a second press must not
                 # stack a second dialog.
                 return
-            self._show_window()
+            # v1.78: quiet mode keeps a withdrawn window withdrawn until
+            # something needs the user (a prompt, a refusal, a reply turn).
+            quiet = bool(
+                self.config_data.get("quick_translate_quiet")
+                and not self.winfo_viewable()
+            )
+            if not quiet:
+                self._show_window()
+            self._clipboard_read_safe(
+                lambda clip: self._quick_translate_with_clip(clip, quiet)
+            )
+
+        def _clipboard_read_safe(self, on_text, attempts=3, delay_ms=40):
+            """Read the clipboard, retrying a busy one without blocking Tk (v1.78).
+
+            Windows clipboard managers can hold the clipboard for a few
+            milliseconds after Ctrl+C. Retries are scheduled with after(),
+            never slept on the Tk thread. *on_text* gets the text, or None
+            once the attempts are spent. The text is never logged.
+            """
             try:
-                clip = self.clipboard_get()
+                text = self.clipboard_get()
             except Exception:
+                text = None
+            if text is not None and text.strip():
+                on_text(text)
+            elif attempts > 1:
+                try:
+                    self.after(delay_ms, lambda: self._clipboard_read_safe(
+                        on_text, attempts - 1, delay_ms))
+                except Exception:  # pragma: no cover - window closed
+                    pass
+            else:
+                on_text(None)
+
+        def _quick_translate_with_clip(self, clip, quiet=False):
+            """Second half of Quick translate, once the clipboard is read."""
+            def reveal():
+                if quiet:
+                    self._show_window()
+
+            if clip is None:
+                if quiet:
+                    self._notify_tray(QUICK_CLIPBOARD_BUSY_STATUS)
+                else:
+                    self._refresh_status(state=QUICK_CLIPBOARD_BUSY_STATUS)
                 return
-            clip = clip or ""
-            if not clip.strip():
-                return  # window is up; nothing to translate
             path = looks_like_importable_path(clip)
             if path:
                 # Quick translate means "translate this text", never a
                 # silent file import — offer the same confirm _paste() uses.
+                reveal()
                 self._paste()
                 return
             if str(self.translate_btn.cget("state")) == "disabled":
+                reveal()
                 self._refresh_status(state="A translation is already running.")
                 return
             limit = coerce_positive_int(
@@ -8387,12 +8507,14 @@ if GUI_AVAILABLE:
             )
             ok, message = validate_source_size(clip, limit)
             if not ok:
+                reveal()
                 self.advisory.configure(text=message)
                 self.advisory.grid()
                 return
             if quick_translate_needs_confirm(
                 self._input_text(), self._result_source_text, clip
             ):
+                reveal()
                 self._quick_confirm_open = True
                 try:
                     replace = messagebox.askyesno(
@@ -8413,7 +8535,18 @@ if GUI_AVAILABLE:
             self._quick_clip = clip
             self._auto_copy_on_deliver = True
             self._quick_incoming_reply = True
+            self._quick_quiet_run = quiet
             self._run_selected_mode()
+
+        def _focus_in_main_window(self):
+            """True only when the focused widget belongs to this window (v1.78).
+
+            focus_displayof() also answers for a child dialog, which the main
+            window's <Control-Shift-t> binding never sees, so the chord used
+            to be dropped there.
+            """
+            widget = self.focus_displayof()
+            return widget is not None and widget.winfo_toplevel() is self
 
         def _poll_restore_hotkey(self):
             """Tk-thread poll of both hotkeys' Events; never called from
@@ -8440,7 +8573,7 @@ if GUI_AVAILABLE:
                 try:
                     focused = (
                         bool(self.winfo_viewable())
-                        and self.focus_displayof() is not None
+                        and self._focus_in_main_window()
                     )
                 except tk.TclError:  # pragma: no cover - window closed
                     focused = False
@@ -8461,6 +8594,20 @@ if GUI_AVAILABLE:
 
             try:
                 self.after(0, _show)
+            except Exception:  # pragma: no cover - window closed
+                pass
+
+        def _tray_quick_translate(self, icon=None, item=None):
+            """Tray menu: Quick translate, hopped onto the Tk thread (v1.78)."""
+            def _run():
+                try:
+                    if self.winfo_exists():
+                        self._quick_translate_from_clipboard()
+                except tk.TclError:  # pragma: no cover - window closed
+                    pass
+
+            try:
+                self.after(0, _run)
             except Exception:  # pragma: no cover - window closed
                 pass
 
@@ -9335,6 +9482,8 @@ if GUI_AVAILABLE:
                 self.advisory.grid()
                 self._refresh_status(state="ready")
                 self._notify_tray("Translation failed. Open Plume for the message.")
+                if self._quick_quiet_run:
+                    self._show_window()
                 self._clear_quick_followup()
                 return
 
@@ -9392,6 +9541,8 @@ if GUI_AVAILABLE:
                 and self._input_text() == snap_text
             )
             if armed_reply:
+                if self._quick_quiet_run:
+                    self._show_window()  # the reply turn needs the user
                 self._apply_reply_turn(True)
                 self._refresh_status(state="Ready to reply.")
             elif (

@@ -306,6 +306,9 @@ On first use of Claude, Plume shows a one-time privacy notice. Open **Settings**
   window once did (see ROADMAP v1.18/v1.50). If the chord is already
   claimed by another application, the checkbox turns itself back off
   with a one-line explanation rather than silently doing nothing.
+- **Keyboard shortcuts** (v1.78): **F1** or **Ctrl+/** lists them. A tray
+  item "Quick translate clipboard" and an opt-in Settings checkbox (quiet
+  Quick translate while Plume is hidden) go with it.
 - **Quick translate** (v1.60): **Ctrl+Shift+T** always works while Plume
   is focused — no Settings needed. An opt-in system-wide chord (same
   checkbox area, off by default) works from anywhere: it pastes the
