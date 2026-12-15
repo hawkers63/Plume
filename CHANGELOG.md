@@ -12,6 +12,10 @@ This file was started on 22 November 2026 from the git commit subjects on
 
 ## [Unreleased]
 
+## [1.77] - 2026-12-15
+
+- Sign-offs & tags drawer (closed by default, remembered), three new sign-offs (bon courage, à toute, bisous), texting chips greyed out with "French source only" in English → French. `APP_VERSION` now reads 1.77 (it had stayed at 1.73 through v1.74–v1.76).
+
 ## [1.76] - 2026-12-15
 
 - Study decks: new tagged, HTML-safe Anki `.txt` export (the `.tsv` export is unchanged), Markdown history exports now include direction and saved notes, and the Phrasebook has an Export… button (TSV or Markdown).

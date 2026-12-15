@@ -101,7 +101,7 @@ except Exception:  # pragma: no cover
 # ===========================================================================
 
 APP_NAME = "Plume"
-APP_VERSION = "1.73"
+APP_VERSION = "1.77"
 APP_TITLE = "Plume \u2014 French \u2194 English conversation helper"
 # Ensure this release metadata aligns with COPYRIGHT and LICENSE.
 APP_COPYRIGHT = (
@@ -420,6 +420,9 @@ CASUAL_SIGNOFF_CATALOGUE = (
     ("carrément", "totally / absolutely"),
     ("biz", "kisses (informal sign-off)"),
     ("a+", "see you later"),
+    ("bon courage", "good luck / keep going"),
+    ("à toute", "see you shortly"),
+    ("bisous", "kisses (warm sign-off)"),
     ("merci", "thanks"),
     ("trop bien", "too good"),
 )
@@ -714,6 +717,13 @@ def texting_insert_text(term, expanded=False, catalogue=SLANG_CATALOGUE) -> str:
 # is 17 and measured 102 px against the 82 px idle label at the 1000x600
 # floor (Roboto 13). Measure again before raising it.
 TEXTING_CHIP_IDLE = "Shift: full form"
+# Shown instead while the direction is English -> French (v1.77).
+TEXTING_CHIP_FRENCH_ONLY = "French source only"
+
+
+def texting_chips_enabled(direction) -> bool:
+    """The chips insert French shorthand, so English -> French turns them off."""
+    return direction != DIR_EN_FR
 TEXTING_CHIP_CAPTION_LIMIT = 32
 
 
@@ -1195,6 +1205,7 @@ DEFAULT_CONFIG = {
     "fallback_to_ollama": False,
     "lowercase_output": False,
     "speech_rate": SPEECH_RATE_NORMAL,
+    "show_signoff_drawer": False,
     "quick_translate_hotkey": False,
 }
 
@@ -1319,6 +1330,7 @@ def load_config():
     config["fallback_to_ollama"] = bool(config.get("fallback_to_ollama"))
     config["lowercase_output"] = bool(config.get("lowercase_output"))
     config["speech_rate"] = normalise_speech_rate(config.get("speech_rate"))
+    config["show_signoff_drawer"] = bool(config.get("show_signoff_drawer"))
     config["quick_translate_hotkey"] = bool(config.get("quick_translate_hotkey"))
 
     return config, None
@@ -6634,10 +6646,12 @@ if GUI_AVAILABLE:
                 chips, text="Texting", text_color="gray60",
             ).grid(row=0, column=0, padx=(0, 6))
             # No command=: it would fire too, inserting twice on Shift-click.
+            self._texting_chip_buttons = []
             for index, term in enumerate(TEXTING_SHORTCUTS, start=1):
                 chip = ctk.CTkButton(
                     chips, text=term, width=44, fg_color="gray30",
                 )
+                self._texting_chip_buttons.append(chip)
                 chip.grid(row=0, column=index, padx=(0, 4))
                 chip.bind(
                     "<Button-1>",
@@ -6655,7 +6669,7 @@ if GUI_AVAILABLE:
                 chip.bind(
                     "<Leave>",
                     lambda event: self.texting_hint_label.configure(
-                        text=TEXTING_CHIP_IDLE
+                        text=self._texting_idle_text()
                     ),
                 )
             self.texting_hint_label = ctk.CTkLabel(
@@ -6853,8 +6867,25 @@ if GUI_AVAILABLE:
             # the safe emote group. Each option shows its English gloss in
             # brackets (v1.31); only the raw term before the bracket is ever
             # appended to the copied text (see casual_signoff_raw_value).
-            signoff_row = ctk.CTkFrame(self.primary_card, fg_color="transparent")
-            signoff_row.grid(row=3, column=0, sticky="ew", padx=12, pady=(0, 4))
+            # v1.77: the two append-tag pickers live in a drawer that starts
+            # closed (persisted), recovering their two rows at the 600 px
+            # floor. The variables stay the source of truth, so copy and
+            # display code is unchanged whether or not the drawer is open.
+            drawer_header = ctk.CTkFrame(self.primary_card, fg_color="transparent")
+            drawer_header.grid(row=3, column=0, sticky="ew", padx=12, pady=(0, 4))
+            self.signoff_drawer_btn = ctk.CTkButton(
+                drawer_header, text="", width=140, fg_color="gray30",
+                command=self._toggle_signoff_drawer,
+            )
+            self.signoff_drawer_btn.grid(row=0, column=0, sticky="w")
+            self.signoff_summary_label = ctk.CTkLabel(
+                drawer_header, text="", text_color="gray60",
+            )
+            self.signoff_summary_label.grid(row=0, column=1, sticky="w", padx=(8, 0))
+            self.signoff_drawer = ctk.CTkFrame(self.primary_card, fg_color="transparent")
+            self.signoff_drawer.grid(row=4, column=0, sticky="ew")
+            signoff_row = ctk.CTkFrame(self.signoff_drawer, fg_color="transparent")
+            signoff_row.grid(row=0, column=0, sticky="ew", padx=12, pady=(0, 4))
             ctk.CTkLabel(signoff_row, text="Casual sign-off").grid(
                 row=0, column=0, sticky="w", padx=(0, 8)
             )
@@ -6875,8 +6906,8 @@ if GUI_AVAILABLE:
             # MMORPG chat picker (v1.31): a third, independent append-tag
             # group for online-gaming chat, the same mechanism and gloss
             # convention as Casual sign-off above.
-            mmorpg_row = ctk.CTkFrame(self.primary_card, fg_color="transparent")
-            mmorpg_row.grid(row=4, column=0, sticky="ew", padx=12, pady=(0, 4))
+            mmorpg_row = ctk.CTkFrame(self.signoff_drawer, fg_color="transparent")
+            mmorpg_row.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 4))
             ctk.CTkLabel(mmorpg_row, text="MMORPG chat").grid(
                 row=0, column=0, sticky="w", padx=(0, 8)
             )
@@ -6891,6 +6922,9 @@ if GUI_AVAILABLE:
                 mmorpg_row, text=MMORPG_ROW_HINT,
                 text_color="gray60",
             ).grid(row=0, column=2, sticky="w", padx=(8, 0))
+
+            self._apply_signoff_drawer(bool(self.config_data.get("show_signoff_drawer")))
+            self._refresh_texting_chips_state()
 
             main_buttons = ctk.CTkFrame(self.primary_card, fg_color="transparent")
             main_buttons.grid(row=5, column=0, sticky="ew", padx=12, pady=(4, 12))
@@ -7165,11 +7199,45 @@ if GUI_AVAILABLE:
                 text=format_metrics_label(text_metrics(composed, language=language))
             )
 
+        def _apply_signoff_drawer(self, shown):
+            """Show or hide the drawer and relabel its toggle (v1.77)."""
+            if shown:
+                self.signoff_drawer.grid()
+            else:
+                self.signoff_drawer.grid_remove()
+            self.signoff_drawer_btn.configure(
+                text="Sign-offs & tags " + ("\u25be" if shown else "\u25b8")
+            )
+            self._refresh_signoff_summary()
+
+        def _toggle_signoff_drawer(self):
+            shown = not bool(self.config_data.get("show_signoff_drawer"))
+            self.config_data["show_signoff_drawer"] = shown
+            self._apply_signoff_drawer(shown)
+            try:
+                save_config(self.config_data)
+            except ConfigError:
+                pass  # best-effort, like speech_rate
+
+        def _refresh_signoff_summary(self):
+            """Name any active sign-off/tag so a closed drawer is not silent."""
+            active = []
+            signoff = casual_signoff_raw_value(self.casual_signoff_var.get())
+            if signoff != CASUAL_SIGNOFF_NONE:
+                active.append(signoff)
+            mmorpg = mmorpg_term_raw_value(self.mmorpg_var.get())
+            if mmorpg != MMORPG_TERM_NONE:
+                active.append(mmorpg)
+            self.signoff_summary_label.configure(
+                text=("Active: " + " \u00b7 ".join(active)) if active else ""
+            )
+
         def _on_finishing_touch_change(self, _value=None):
             picked = casual_signoff_raw_value(self.casual_signoff_var.get())
             if picked != CASUAL_SIGNOFF_NONE and not signoff_applies_to(self._current_result):
                 self.casual_signoff_var.set(casual_signoff_display(CASUAL_SIGNOFF_NONE))
                 self._refresh_status(state=SIGNOFF_FRENCH_ONLY_NOTE)
+            self._refresh_signoff_summary()
             self._refresh_primary_display()
 
         def _reset_finishing_touches(self):
@@ -7177,6 +7245,7 @@ if GUI_AVAILABLE:
             self.finishing_touch_var.set(FINISHING_TOUCH_NONE)
             self.casual_signoff_var.set(casual_signoff_display(CASUAL_SIGNOFF_NONE))
             self.mmorpg_var.set(mmorpg_term_display(MMORPG_TERM_NONE))
+            self._refresh_signoff_summary()
 
         def _on_speech_rate_change(self, _choice=None):
             """Persist the playback rate immediately (v1.58), same
@@ -7339,10 +7408,25 @@ if GUI_AVAILABLE:
                 self.advisory.configure(text=str(exc))
                 self.advisory.grid()
 
+        def _texting_idle_text(self):
+            if texting_chips_enabled(self.direction_var.get()):
+                return TEXTING_CHIP_IDLE
+            return TEXTING_CHIP_FRENCH_ONLY
+
+        def _refresh_texting_chips_state(self):
+            """Grey the chips out while the source is forced to English (v1.77)."""
+            if not hasattr(self, "texting_hint_label"):
+                return  # still building the window
+            enabled = texting_chips_enabled(self.direction_var.get())
+            for chip in getattr(self, "_texting_chip_buttons", ()):
+                chip.configure(state="normal" if enabled else "disabled")
+            self.texting_hint_label.configure(text=self._texting_idle_text())
+
         def _on_texting_chip(self, event, term):
             """Button-1 on a chip (v1.66): Shift (Tk state bit 0) expands."""
-            expanded = bool(getattr(event, "state", 0) & 0x0001)
-            self._insert_texting_shortcut(term, expanded=expanded)
+            if texting_chips_enabled(self.direction_var.get()):
+                expanded = bool(getattr(event, "state", 0) & 0x0001)
+                self._insert_texting_shortcut(term, expanded=expanded)
             return "break"
 
         # --- Phrasebook (v1.43, notes_019) --------------------------------
@@ -7708,6 +7792,7 @@ if GUI_AVAILABLE:
             self.config_data["default_french_speaker_gender"] = self.speaker_gender_var.get()
             self.config_data["default_french_recipient_gender"] = self.recipient_gender_var.get()
             self.config_data["backend"] = self.backend_var.get()
+            self._refresh_texting_chips_state()
             self._refresh_status()
 
         def _swap_direction(self):

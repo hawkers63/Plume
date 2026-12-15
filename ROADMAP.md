@@ -11,7 +11,7 @@ protection; changes reviewed and pushed manually per `AGENTS.md` (no auto-push).
 
 ---
 
-**Current shipped version:** `v1.76` (Study decks). `v1.77`–`v1.79` are queued below (from notes_031, audited against `plume.py` v1.73).
+**Current shipped version:** `v1.77` (Tidier sign-offs). `v1.78`–`v1.79` are queued below (from notes_031, audited against `plume.py` v1.73).
 
 > **Archive:** Full release specs (`v1.1` through `v1.73`) and sequencing notes live verbatim in [`ROADMAP_ARCHIVE.md`](ROADMAP_ARCHIVE.md).
 
@@ -46,7 +46,7 @@ not drop-ins; each release below lists the corrections they need.
   `export_history_to_tsv()` stays byte-identical. Markdown `include_notes=False`;
   phrasebook `Export…`; extend `_write_history_export` for `*.txt`. Drop the
   stale "v1.69" docstring reference.
-- **v1.77 — Tidier sign-offs.** F4. Collapsible "Sign-offs & tags" drawer
+- **v1.77 — Tidier sign-offs.** *Built* (drawer holds the existing dropdowns; the pill UI in notes_031 was not built). F4. Collapsible "Sign-offs & tags" drawer
   (`show_signoff_drawer`, default False); add `bon courage`, `à toute`, `bisous`
   to `CASUAL_SIGNOFF_CATALOGUE`; disable texting chips in EN→FR with hint
   "French source only". Check 920×600 and 1000×600.

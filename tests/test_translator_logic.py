@@ -6250,10 +6250,9 @@ class TestTextingChipWiring(_SourceGuards, unittest.TestCase):
         self.assertEqual(sorted(binds), ["<Button-1>", "<Enter>", "<Leave>"])
         self.assertIn("_on_texting_chip", self._calls(binds["<Button-1>"]))
         self.assertIn("texting_chip_caption", self._calls(binds["<Enter>"]))
-        self.assertIn(
-            "TEXTING_CHIP_IDLE",
-            {n.id for n in ast.walk(binds["<Leave>"]) if isinstance(n, ast.Name)},
-        )
+        # v1.77: the idle words now come from _texting_idle_text, which
+        # answers "French source only" in English -> French.
+        self.assertIn("_texting_idle_text", self._calls(binds["<Leave>"]))
         for sequence in ("<Enter>", "<Leave>"):
             used = self._attributes(binds[sequence])
             self.assertIn("texting_hint_label", used, sequence)
@@ -6512,6 +6511,32 @@ class TestStudyDecksV176(unittest.TestCase):
         src = _read_plume_source()
         self.assertIn("export_history_to_anki_deck(entries)", src)
         self.assertIn('text="Export…", width=76', src)
+
+
+class TestSignoffDrawerV177(unittest.TestCase):
+    """v1.77 (notes_031 F4): sign-off drawer, new sign-offs, chip direction state."""
+
+    def test_new_signoffs_present_and_disjoint(self):
+        for term in ("bon courage", "à toute", "bisous"):
+            self.assertIn(term, plume.CASUAL_SIGNOFFS)
+            self.assertNotIn(term, plume.TEXTING_SHORTCUTS)
+            display = plume.casual_signoff_display(term)
+            self.assertEqual(plume.casual_signoff_raw_value(display), term)
+
+    def test_drawer_default_and_coercion(self):
+        self.assertIs(plume.DEFAULT_CONFIG["show_signoff_drawer"], False)
+
+    def test_chips_follow_direction(self):
+        self.assertFalse(plume.texting_chips_enabled(plume.DIR_EN_FR))
+        self.assertTrue(plume.texting_chips_enabled(plume.DIR_FR_EN))
+        self.assertEqual(plume.TEXTING_CHIP_FRENCH_ONLY, "French source only")
+
+    def test_pickers_stay_the_single_source_of_truth(self):
+        src = _read_plume_source()
+        self.assertIn("self.signoff_drawer = ctk.CTkFrame(self.primary_card", src)
+        self.assertIn("self.casual_signoff_var = ctk.StringVar(", src)
+        self.assertIn("self.mmorpg_var = ctk.StringVar(", src)
+        self.assertIn("self._refresh_texting_chips_state()\n            self._refresh_status()", src)
 
 
 if __name__ == "__main__":

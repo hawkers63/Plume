@@ -32,5 +32,6 @@
   "fallback_to_ollama": false,
   "lowercase_output": false,
   "speech_rate": 1.0,
+  "show_signoff_drawer": false,
   "quick_translate_hotkey": false
 }
