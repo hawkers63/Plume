@@ -12,6 +12,13 @@ This file was started on 22 November 2026 from the git commit subjects on
 
 ## [Unreleased]
 
+## [1.82] - 2026-12-15
+
+- OCR proof of concept for ESO chat, a measurement tool outside the app: `tools/ocr_poc.py` (standard library and Pillow; Plume does not import it) runs chat crops through 12 preprocessing pipelines (greyscale, 2x and 3x Lanczos upscale, autocontrast, global and Otsu thresholds, inversion, a brightness and hue colour key, a margin) with Tesseract `--psm` 6, 7 and 11 in `fra` and `fra+eng`. Each reading is scored against a typed ground truth: raw and normalised CER and WER, corrections needed, accent errors, missed or added negation (ne, n', pas, plus, jamais, rien), changed numbers, mean TSV confidence and time per crop. `ocr_report.md` and `ocr_report.csv` go into the git-ignored samples folder, with a ranking and a primary and fallback recommendation; chat text never reaches the console. Tesseract runs from an argument list with no shell and no console window, under a timeout, with PNG on stdin and TSV on stdout.
+- First measurement (5 samples): only the colour key with 3x upscale and `--psm 11` met the bar. `key-x3 --psm 11 -l fra` read all five with at most one small edit each and no negation or number errors, in about 0.4–0.6 s per crop. Pipelines that keep the background read the scenery as text.
+- No change to the app's behaviour. `APP_VERSION` 1.82.
+- Tests: 862 to 971.
+
 ## [1.81] - 2026-12-15
 
 - ElevenLabs speech and the Claude/Ollama backends now share one retry policy and one backoff waiter. `x-should-retry: false` stops at once; `true` allows a retry of an unlisted 5xx; a 4xx other than 408/429 is never retried; `Retry-After` is honoured (a wait over the 30 s budget is refused, not shortened); backoff is bounded with jitter; Stop wakes a backoff wait. 408 is now retried. Speech retry progress reaches the status bar and is announced only for a retry that will happen.

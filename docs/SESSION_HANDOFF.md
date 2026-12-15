@@ -10,6 +10,19 @@ and Codex CLI. Update it at the end of every session.
 
 ---
 
+## 2026-12-15 (Europe/London) — Claude Code (claude-opus-5-5), v1.82
+
+- **Brief:** v1.82 OCR proof of concept for ESO chat, given in the session prompt (no written brief entry); plan in notes_033 and notes_034. Measurement release: plume.py behaviour unchanged.
+- **Done:** `tools/ocr_poc.py` (standard library + Pillow; not imported by plume.py): finds Tesseract (`--tesseract`, PATH, default install), checks fra/eng with `--list-langs`, calls it with an argument list, no shell, CREATE_NO_WINDOW, a timeout, PNG on stdin and TSV on stdout; 12 pipelines x `--psm` 6/7/11 x `fra`/`fra+eng` (narrow with `--pipelines/--psm/--langs`); scores raw and normalised CER/WER, corrections, accents, negation, numbers, confidence and time; writes `ocr_report.md`/`.csv` into the samples folder only (console shows names and figures). Tests in `tests/test_ocr_poc.py` (mocked runner, synthetic images; image tests skip without Pillow, as in CI). `.gitignore` also covers the report names outside notes/. ROADMAP current-version line corrected (v1.80 and v1.81 are pushed and tagged). APP_VERSION 1.82.
+- **Samples:** 5 crops in notes/ocr_samples, all white "says" text. The msgNN.txt files first held English translations; Mark added the French, then approved my corrections so each French line matches its crop exactly (one wording and accent fix, trailing punctuation in four files). His versions are in notes/ocr_samples/truth_as_supplied/. Text after a blank line in msgNN.txt is ignored, so his English notes stay.
+- **Result (5 samples, 72 configurations, 360 calls, about 4 min):** only the colour key + 3x upscale + `--psm 11` met the bar (4 configurations). Primary `key-x3 --psm 11 -l fra`: 5/5 pass, each needing at most one small edit, mean CER 0.9%, no negation or number errors, mean 0.43-0.60 s per crop over two runs (max 0.74 s). `fra+eng` is as accurate but drops one accent and is about 50% slower. Fallback (another family) `grey-x3-thresh-inv --psm 11 -l fra`: 4/5; the orange-flower crop gives junk and a spurious number. Every pipeline that keeps the background (original, grey, upscale, autocontrast, inversion, Otsu) reads the scenery as text (mean CER 100-300%). The margin changed nothing: the crops are not tight.
+- **Tests:** 862 to 971, all OK, no network; the new file also passes with Pillow hidden (87 OK, 15 skipped). 14 deliberate defects in a scratch copy were all caught; test phrases are invented, none from the samples. 6 s launch smoke OK (temp copy, temp config).
+- **Open:** the 20-message trial (whispers, coloured channels, effects, numbers, negation). The colour key keeps only white or pale text, so coloured channels need `CHAT_HUE_WINDOWS`. My scoring choices for Mark to confirm: one small edit = one run of adjacent edits up to 3 characters; accent errors (counted in passing readings) rank before CER; the fallback must differ by more than a margin or upscale. Earlier open items unchanged (`changes_made` bool, Ctrl+Shift+T effect, second-launch raise).
+- **Files:** tools/ocr_poc.py (new), tests/test_ocr_poc.py (new), plume.py (APP_VERSION only), tests/test_translator_logic.py (version test), .gitignore, CHANGELOG.md, ROADMAP.md, docs/SESSION_HANDOFF.md. Local only: docs/SESSION_HANDOFF_ARCHIVE.md and notes/ocr_samples/. Commit "v1.82 - OCR proof of concept" on main; not pushed or tagged.
+- **Next:** Mark to approve the push; collect the 20-message set and rerun `python tools\ocr_poc.py`.
+
+---
+
 ## 2026-12-15 (Europe/London) — Claude Code (claude-sonnet-5-5), v1.81
 
 - **Brief:** v1.81 reliability follow-ups, given in the session prompt (no written brief entry). Scope: ElevenLabs retry, M6 two-instance protection, optional SimpleQueue.
@@ -65,16 +78,3 @@ and Codex CLI. Update it at the end of every session.
 - **Docs wording fixed:** brief title above, ROADMAP "are queued" line, and ROADMAP_ARCHIVE: I corrected the archive heading and the ROADMAP link text to say v1.1–v1.72 (v1.73 stays in ROADMAP.md) instead of moving the section. `docs/SESSION_HANDOFF_ARCHIVE.md` left on disk, ignored, unstaged.
 - **Files touched:** plume.py, tests/test_translator_logic.py, plume_config.example.json, CHANGELOG.md, ROADMAP.md, ROADMAP_ARCHIVE.md, docs/SESSION_HANDOFF.md.
 - **Next:** Mark to approve the push; listen to 0.75× with the option on; decide on the Copy main translation clipping.
-
----
-
-## 2026-12-14 — Brief: v1.74–v1.78 (Eve) — Claude Code
-
-- **Done:** audited notes_031 (file is `notes_031.txt`, not `notes_31`) against plume.py v1.73; scoped its six features into queued releases v1.74–v1.79 in `ROADMAP.md` (retries, End thread, study decks, sign-off drawer, Windows ergonomics, pitch-preserving slow speech), with corrections to the spec's snippets (no `_http_post_raw`/second retry loop; no `time.sleep` on Tk thread; `pcm_to_wav_bytes` stays locked).
-- **v1.74 built** (plume.py, tests; 739 tests OK; 6 s launch smoke OK; no layout change). Retry-detail callback fed from the existing loop; TTS loop still announces before its budget check (left as is). v1.73 tag push failed: no GitHub credentials in this shell.
-- **v1.75 built** (End thread button beside "Thread on", Ctrl+Shift+R, History "Reopen and reply", README fix; 744 tests OK; 6 s launch smoke OK). Not visually checked at 1000x600/920x600 with a live thread (needs an API result): the button is 24 px high in the thread row.
-- **v1.76 built** (tagged Anki `.txt` deck, `include_notes` Markdown used by the History dialog, Phrasebook Export…; 750 tests OK; 6 s launch smoke OK). Phrasebook dialog button row widened by one 76 px button: not visually checked at its 460 px minimum. `.tsv` path unchanged.
-- **v1.77 built** (drawer for sign-off + MMORPG pickers, `show_signoff_drawer` default False, 3 sign-offs, chips disabled in EN→FR; 754 tests OK; collapsed state screenshot-checked at 1180x760 default size; expanded state and the 1000x600/920x600 floors not re-measured). APP_VERSION was stale at 1.73 since v1.74; fixed to 1.77.
-- **v1.78 built** (focus fix, `_clipboard_read_safe` via after(), `quick_translate_quiet` + Settings checkbox, tray item, ShortcutsDialog on F1/Ctrl+/; APP_VERSION 1.78; tests OK; F1 dialog screenshot-checked). Quiet mode reuses the existing hidden-window "Translation ready." tray notice; it is not hardware-tested with a real hidden window and global hotkey.
-- **Next:** build v1.79. Untracked/backup/tooling files remain unstaged. README "Clear or 'Use as input'" wording is fixed in v1.75.
-- **Files touched:** ROADMAP.md, docs/SESSION_HANDOFF.md.

@@ -47,3 +47,8 @@ CLAUDE.local.md
 
 # Local handoff archive - kept on disk, never committed.
 docs/SESSION_HANDOFF_ARCHIVE.md
+
+# OCR proof-of-concept reports (tools/ocr_poc.py) quote chat text. The default
+# samples folder is under notes/ (ignored above); these cover any other --samples.
+ocr_report.md
+ocr_report.csv
