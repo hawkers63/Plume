@@ -1,0 +1,422 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 Mark Hawksworth. All rights reserved.
+# Not to be copied or altered without express permission. See LICENSE.
+"""
+Plume chat capture: a screen area to French text (v1.83).
+
+Copyright (c) 2026 Mark Hawksworth. All rights reserved.
+
+The local half of Capture chat: rectangle maths for the selection overlay,
+a Pillow screen grab, and Tesseract OCR with the configuration that
+tools/ocr_poc.py measured on real ESO chat (v1.82, v1.83): colour key plus
+3x upscale ("key-x3"), --psm 11, -l fra. The pipeline, the Tesseract wrapper
+and the TSV parser are imported from that tool rather than copied, so the
+app runs exactly what was measured.
+
+No network and no Tk here: plume.py owns the overlay window, the optional
+model clean-up and the translation. Nothing in this module logs or prints
+chat text, and no image is written to disk unless the caller passes a debug
+folder.
+
+Sections:
+    1. Constants and messages.
+    2. Selection rectangle maths.
+    3. Tesseract checks.
+    4. Grab, preprocess and read.
+    5. Tidying a reading.
+    6. Checking a model clean-up.
+    7. Debug captures.
+"""
+
+from __future__ import annotations
+
+import difflib
+import math
+import os
+import re
+import time
+from dataclasses import dataclass
+from datetime import datetime
+
+from tools import ocr_poc as _poc
+
+try:  # pragma: no cover - environment-dependent
+    from PIL import ImageGrab
+except Exception:  # pragma: no cover
+    ImageGrab = None
+
+
+# ---------------------------------------------------------------------------
+# 1. Constants and messages
+# ---------------------------------------------------------------------------
+
+DEFAULT_TESSERACT_PATH = _poc.DEFAULT_TESSERACT_PATH
+OCR_PIPELINE = "key-x3"
+OCR_PSM = 11
+OCR_LANG = "fra"
+# A chat crop takes about half a second; a whole-screen selection a few.
+OCR_TIMEOUT = 15.0
+CHECK_TIMEOUT = 10.0
+# Smaller than this, in physical pixels either way, is a click, not a box.
+MIN_SELECTION_PX = 8
+DEBUG_CAPTURES_SUBDIR = os.path.join("notes", "ocr_samples", "captures")
+
+# Fixed messages: none of them ever carries chat text.
+PILLOW_MISSING_MESSAGE = (
+    "Capture chat needs Pillow. Install it with: pip install Pillow"
+)
+TESSERACT_MISSING_MESSAGE = (
+    "Tesseract OCR was not found at {path}. Install Tesseract 5 with French "
+    "language data, or set its path in Settings."
+)
+FRENCH_DATA_MISSING_MESSAGE = (
+    "Tesseract is installed, but its French language data (fra.traineddata) "
+    "is missing. Reinstall Tesseract with French selected, or add "
+    "fra.traineddata to its tessdata folder."
+)
+TESSERACT_START_FAILED_MESSAGE = "Tesseract could not be started at {path}."
+OCR_TIMEOUT_MESSAGE = (
+    "Tesseract took longer than {seconds:g} s. Try a smaller area."
+)
+OCR_FAILED_MESSAGE = "Tesseract could not read the capture."
+GRAB_FAILED_MESSAGE = "The screen could not be captured."
+
+
+class CaptureError(Exception):
+    """A capture problem whose message is fit for the status bar or a dialog."""
+
+
+# ---------------------------------------------------------------------------
+# 2. Selection rectangle maths
+# ---------------------------------------------------------------------------
+
+def normalise_rect(x0, y0, x1, y1):
+    """(left, top, right, bottom) from two drag corners given in any order."""
+    left, right = sorted((int(round(x0)), int(round(x1))))
+    top, bottom = sorted((int(round(y0)), int(round(y1))))
+    return left, top, right, bottom
+
+
+def clamp_rect(rect, width, height):
+    """Keep a rectangle inside a width x height area."""
+    left, top, right, bottom = rect
+    return (min(max(left, 0), width), min(max(top, 0), height),
+            min(max(right, 0), width), min(max(bottom, 0), height))
+
+
+def scale_rect(rect, scale_x, scale_y):
+    """Scale outwards, so a scaled box never loses an edge pixel."""
+    left, top, right, bottom = rect
+    return (math.floor(left * scale_x), math.floor(top * scale_y),
+            math.ceil(right * scale_x), math.ceil(bottom * scale_y))
+
+
+def rect_size(rect):
+    left, top, right, bottom = rect
+    return right - left, bottom - top
+
+
+def rects_overlap(a, b):
+    """True when two (left, top, right, bottom) boxes share any area."""
+    return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
+
+def unscale_rect(rect, overlay_size, screen_size):
+    """A screen-grab box mapped back to overlay coordinates, for drawing."""
+    overlay_w, overlay_h = overlay_size
+    screen_w, screen_h = screen_size
+    if min(overlay_w, overlay_h, screen_w, screen_h) <= 0:
+        return None
+    return clamp_rect(scale_rect(rect, overlay_w / screen_w, overlay_h / screen_h),
+                      overlay_w, overlay_h)
+
+
+def selection_to_bbox(start, end, overlay_size, screen_size,
+                      min_px=MIN_SELECTION_PX):
+    """Map an overlay drag to the screen-grab box, in physical pixels.
+
+    *start* and *end* are (x, y) in overlay coordinates; *overlay_size* is
+    the overlay's (width, height) as Tk reports it and *screen_size* the
+    size Pillow grabs. The two differ only when Windows scales the display
+    for a process that is not DPI aware. Returns (left, top, right, bottom),
+    or None when the selection is smaller than *min_px* either way.
+    """
+    overlay_w, overlay_h = overlay_size
+    screen_w, screen_h = screen_size
+    if min(overlay_w, overlay_h, screen_w, screen_h) <= 0:
+        return None
+    rect = clamp_rect(normalise_rect(start[0], start[1], end[0], end[1]),
+                      overlay_w, overlay_h)
+    rect = clamp_rect(scale_rect(rect, screen_w / overlay_w, screen_h / overlay_h),
+                      screen_w, screen_h)
+    width, height = rect_size(rect)
+    if width < min_px or height < min_px:
+        return None
+    return rect
+
+
+def coerce_area(value, screen_size=None, min_px=MIN_SELECTION_PX):
+    """A remembered area as a (left, top, right, bottom) tuple, or None.
+
+    Accepts four whole numbers with a positive size, such as a JSON list
+    from the configuration. With *screen_size*, an area that no longer fits
+    the screen (the display changed) is None too.
+    """
+    if not isinstance(value, (list, tuple)) or len(value) != 4:
+        return None
+    if not all(isinstance(n, int) and not isinstance(n, bool) for n in value):
+        return None
+    left, top, right, bottom = value
+    if left < 0 or top < 0 or right - left < min_px or bottom - top < min_px:
+        return None
+    if screen_size is not None:
+        width, height = screen_size
+        if right > width or bottom > height:
+            return None
+    return left, top, right, bottom
+
+
+# ---------------------------------------------------------------------------
+# 3. Tesseract checks
+# ---------------------------------------------------------------------------
+
+def resolve_tesseract_path(value):
+    """The configured path, or the standard install when it is blank."""
+    text = value.strip() if isinstance(value, str) else ""
+    return text or DEFAULT_TESSERACT_PATH
+
+
+def check_tesseract(path, runner=None, isfile=os.path.isfile):
+    """"" when Tesseract at *path* can read French, else a message to show.
+
+    Runs `tesseract --list-langs` (no shell, no console window, a timeout);
+    *runner* stands in for subprocess.run in tests.
+    """
+    path = resolve_tesseract_path(path)
+    if not isfile(path):
+        return TESSERACT_MISSING_MESSAGE.format(path=path)
+    try:
+        languages = _poc.Tesseract(path, timeout=CHECK_TIMEOUT,
+                                   runner=runner).list_languages()
+    except _poc.OcrError:
+        return TESSERACT_START_FAILED_MESSAGE.format(path=path)
+    if OCR_LANG not in languages:
+        return FRENCH_DATA_MISSING_MESSAGE
+    return ""
+
+
+def pillow_available():
+    return _poc.Image is not None and ImageGrab is not None
+
+
+# ---------------------------------------------------------------------------
+# 4. Grab, preprocess and read
+# ---------------------------------------------------------------------------
+
+@dataclass
+class CaptureReading:
+    raw_text: str        # what Tesseract returned, line breaks kept
+    text: str            # raw_text less obvious noise lines (tidy_reading)
+    mean_conf: float | None
+    seconds: float
+    saved_path: str = ""  # debug image, only when a debug folder was given
+
+
+def grab_area(bbox, grab=None):
+    """Grab (left, top, right, bottom) of the primary display.
+
+    *grab* stands in for PIL.ImageGrab.grab in tests.
+    """
+    if grab is None:
+        if not pillow_available():
+            raise CaptureError(PILLOW_MISSING_MESSAGE)
+        grab = ImageGrab.grab
+    try:
+        return grab(bbox=tuple(bbox))
+    except CaptureError:
+        raise
+    except Exception:
+        raise CaptureError(GRAB_FAILED_MESSAGE) from None
+
+
+def preprocess(img):
+    """The measured pipeline, run by tools/ocr_poc.py's own code."""
+    return _poc.apply_pipeline(img, OCR_PIPELINE)
+
+
+def read_image(img, tesseract_path, timeout=OCR_TIMEOUT, runner=None):
+    """OCR one image with the measured settings; returns an OcrText."""
+    png = _poc.png_bytes(preprocess(img))
+    tesseract = _poc.Tesseract(resolve_tesseract_path(tesseract_path),
+                               timeout=timeout, runner=runner)
+    try:
+        tsv = tesseract.ocr_tsv(png, OCR_LANG, OCR_PSM)
+    except _poc.OcrTimeout:
+        raise CaptureError(OCR_TIMEOUT_MESSAGE.format(seconds=timeout)) from None
+    except _poc.OcrError:
+        raise CaptureError(OCR_FAILED_MESSAGE) from None
+    return _poc.parse_tsv(tsv)
+
+
+def capture_and_read(bbox, tesseract_path, timeout=OCR_TIMEOUT, debug_dir=None,
+                     grab=None, runner=None, clock=time.perf_counter, now=None):
+    """Grab the area, optionally keep a debug copy, and read it.
+
+    Meant for a worker thread: it blocks for the grab and the Tesseract
+    call. Raises CaptureError with a fixed, user-facing message.
+    """
+    started = clock()
+    img = grab_area(bbox, grab)
+    saved = save_debug_capture(img, debug_dir, now) if debug_dir else ""
+    reading = read_image(img, tesseract_path, timeout, runner)
+    return CaptureReading(raw_text=reading.text, text=tidy_reading(reading.text),
+                          mean_conf=reading.mean_conf,
+                          seconds=clock() - started, saved_path=saved)
+
+
+# ---------------------------------------------------------------------------
+# 5. Tidying a reading
+# ---------------------------------------------------------------------------
+
+_LETTER_RUN = re.compile(r"[^\W\d_]{2}")
+_LETTER_OR_DIGIT = re.compile(r"[^\W_]")
+# Punctuation that can end a wrapped French line on its own ("?" after a
+# space), so a line holding only these is kept.
+_SENTENCE_MARKS = frozenset(".,;:!?…'’\"«»()-")
+
+
+def _is_symbol_noise(line):
+    stripped = "".join(line.split())
+    if not stripped or _LETTER_OR_DIGIT.search(stripped):
+        return False
+    return any(ch not in _SENTENCE_MARKS for ch in stripped)
+
+
+def tidy_reading(text):
+    """Drop lines that are clearly image noise; keep everything else as read.
+
+    A line of symbols with no letter or digit ("+", "|") is noise, unless
+    it is only sentence punctuation such as a wrapped "?". Above the first
+    line that starts with a sender label such as "[Name] says:", a line
+    without two letters in a row ("+ y") is noise too: busy backgrounds
+    above a message leave fragments like these. Nothing is rewritten:
+    words, accents, names and line breaks stay exactly as Tesseract read
+    them.
+    """
+    if not isinstance(text, str):
+        return ""
+    lines = [line.rstrip() for line in text.splitlines()]
+    labelled = [i for i, line in enumerate(lines)
+                if _poc.split_sender_label(line)[0]]
+    first_label = labelled[0] if labelled else 0
+    kept = []
+    for index, line in enumerate(lines):
+        if not line.strip() or _is_symbol_noise(line):
+            continue
+        if index < first_label and not _LETTER_RUN.search(line):
+            continue
+        kept.append(line)
+    return "\n".join(kept)
+
+
+# ---------------------------------------------------------------------------
+# 6. Checking a model clean-up
+# ---------------------------------------------------------------------------
+
+# How alike the cleaned text must stay (difflib ratio on normalised text):
+# fixing a few letters or dropping a noise line keeps it well above this,
+# while a paraphrase falls below.
+CLEANUP_MIN_SIMILARITY = 0.8
+CLEANUP_MAX_GROWTH = 1.15  # times the source length, plus a few characters
+_WORDS = re.compile(r"\S+")
+
+
+def meaning_changes(before, after):
+    """Negation words and numbers gained or lost between two texts.
+
+    The same checks tools/ocr_poc.py scores readings with (ne, n', pas,
+    plus, jamais, rien; numbers such as 20h30 or 1,5). Returns a list of
+    the changed items; empty when both texts agree.
+    """
+    negation_missed, negation_added = _poc.negation_changes(before, after)
+    numbers_missed, numbers_added = _poc.number_changes(before, after)
+    return negation_missed + negation_added + numbers_missed + numbers_added
+
+
+def cleanup_is_acceptable(source, cleaned):
+    """True when a model clean-up stayed a light touch-up of *source*.
+
+    The prompt asks for obvious misreads only; this holds the model to it.
+    Rejected: empty text, more lines than the source, much longer text, any
+    negation word or number gained or lost, or text too unlike the source
+    (a paraphrase or invented words).
+    """
+    if not isinstance(cleaned, str) or not cleaned.strip():
+        return False
+    if not isinstance(source, str) or not source.strip():
+        return False
+    source_lines = [line for line in source.splitlines() if line.strip()]
+    cleaned_lines = [line for line in cleaned.splitlines() if line.strip()]
+    if len(cleaned_lines) > len(source_lines):
+        return False
+    if len(cleaned.strip()) > len(source.strip()) * CLEANUP_MAX_GROWTH + 6:
+        return False
+    if meaning_changes(source, cleaned):
+        return False
+    ratio = difflib.SequenceMatcher(
+        None, _poc.normalise(source), _poc.normalise(cleaned), autojunk=False,
+    ).ratio()
+    return ratio >= CLEANUP_MIN_SIMILARITY
+
+
+def changed_spans(raw, cleaned):
+    """(start, end) offsets of the words in *raw* that the clean-up changed
+    or dropped, for highlighting the raw OCR text."""
+    tokens = [(m.start(), m.end(), m.group()) for m in _WORDS.finditer(raw or "")]
+    matcher = difflib.SequenceMatcher(
+        None, [t[2] for t in tokens], _WORDS.findall(cleaned or ""), autojunk=False)
+    spans = []
+    for tag, i1, i2, _j1, _j2 in matcher.get_opcodes():
+        if tag in ("replace", "delete"):
+            spans.extend((tokens[k][0], tokens[k][1]) for k in range(i1, i2))
+    return spans
+
+
+def changed_word_count(raw, cleaned):
+    """Words changed, dropped or added between *raw* and *cleaned*."""
+    matcher = difflib.SequenceMatcher(
+        None, _WORDS.findall(raw or ""), _WORDS.findall(cleaned or ""), autojunk=False)
+    count = 0
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag != "equal":
+            count += max(i2 - i1, j2 - j1)
+    return count
+
+
+# ---------------------------------------------------------------------------
+# 7. Debug captures
+# ---------------------------------------------------------------------------
+
+def debug_captures_dir(base_dir):
+    """Where debug captures go: notes/ocr_samples/captures under *base_dir*."""
+    return os.path.join(base_dir, DEBUG_CAPTURES_SUBDIR)
+
+
+def save_debug_capture(img, folder, now=None):
+    """Write the grabbed image as a PNG; returns its path, or "" on failure.
+
+    Only ever called when the debug setting is on. A failure never stops
+    the capture itself.
+    """
+    stamp = (now or datetime.now()).strftime("%Y%m%d-%H%M%S")
+    try:
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, "capture-{}.png".format(stamp))
+        suffix = 2
+        while os.path.exists(path):
+            path = os.path.join(folder, "capture-{}-{}.png".format(stamp, suffix))
+            suffix += 1
+        img.save(path, format="PNG")
+    except Exception:
+        return ""
+    return path

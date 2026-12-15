@@ -35,5 +35,11 @@
   "show_signoff_drawer": false,
   "quick_translate_quiet": false,
   "preserve_speech_pitch": false,
-  "quick_translate_hotkey": false
+  "quick_translate_hotkey": false,
+  "capture_hotkey": false,
+  "capture_hotkey_chord": "Ctrl+Shift+O",
+  "tesseract_path": "C:\\Program Files\\Tesseract-OCR\\tesseract.exe",
+  "capture_cleanup": true,
+  "capture_debug_save": false,
+  "capture_last_area": []
 }
