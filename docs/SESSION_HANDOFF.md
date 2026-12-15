@@ -10,6 +10,13 @@ and Codex CLI. Update it at the end of every session.
 
 ---
 
+## 2026-12-15 (Europe/London) — Codex, ESO chat feasibility
+
+- On main, confirmed Tesseract lists French and English. Wrote the local plan in notes/01-Acrive/plume_notes_033.txt, also linked under notes/01_Active. Git ignores notes. Only this handoff is tracked for this task.
+- Planning only. No application changes or live ESO or provider tests. Next proposed step is a timed trial on 20 real messages before building the five-reply view. Capture quality and speed remain unverified.
+
+---
+
 ## 2026-12-15 (Europe/London) — Claude Code (claude-sonnet-5-5), v1.80
 
 - **Branch / commits:** main, three commits on top of 01c44ec: `7416cd4` v1.80 (1/3) Critical, `bb5af2d` v1.80 (2/3) Moderate, and the commit titled "v1.80 (3/3) - Strict JSON and layout fix" (see `git log`). Not pushed, tagged or released; Quill pushes after Mark approves.
