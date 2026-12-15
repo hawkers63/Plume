@@ -253,7 +253,9 @@ On first use of Claude, Plume shows a one-time privacy notice. Open **Settings**
   **☆ Favourite** on the main panel — per-entry **Copy** / **Reopen** /
   **Delete**, a **search box** (source text, translation and situation),
   "clear history" preserving favourited entries, and **Export
-  favourites** to an Anki TSV deck or Markdown study sheet. **Export
+  favourites** to an Anki TSV deck, a tagged HTML-safe Anki `.txt`
+  deck (v1.76), or a Markdown study sheet (with direction and notes). The
+  Phrasebook has its own **Export…** (TSV or Markdown). **Export
   visible** (v1.62) exports whatever the current search/favourites
   filter is showing instead, using the same two formats. **Export
   meaning checks** (v1.66, on its own second row of buttons) writes just

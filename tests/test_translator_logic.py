@@ -6342,6 +6342,12 @@ class TestSpeechNoteGuardWiring(_SourceGuards, unittest.TestCase):
         self.assertNotIn("after_idle", calls)
 
 
+def _read_plume_source():
+    with open(os.path.join(os.path.dirname(plume.__file__), "plume.py"),
+              encoding="utf-8") as handle:
+        return handle.read()
+
+
 class TestRetryResilienceV174(unittest.TestCase):
     """v1.74 (notes_031 F5): retry status, refusal fast-fail, bounded audio."""
 
@@ -6403,7 +6409,7 @@ class TestRetryResilienceV174(unittest.TestCase):
                 plume.call_elevenlabs_tts({"elevenlabs_api_key": "k"}, "bonjour")
 
     def test_stale_retry_status_is_dropped(self):
-        src = open(os.path.join(os.path.dirname(plume.__file__), "plume.py"), encoding="utf-8").read()
+        src = _read_plume_source()
         self.assertIn("request_id != (", src)
         self.assertIn("_rid=rid", src)
 
@@ -6413,8 +6419,7 @@ class TestEndReplyThreadV175(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.src = open(os.path.join(os.path.dirname(plume.__file__), "plume.py"),
-                       encoding="utf-8").read()
+        cls.src = _read_plume_source()
         cls.tree = ast.parse(cls.src)
 
     def _func(self, name):
@@ -6451,6 +6456,62 @@ class TestEndReplyThreadV175(unittest.TestCase):
         self.assertIn("_reopen_history_entry(entry)", body)
         self.assertIn("self._reply()", body)
         self.assertNotIn("situation_entry", body)
+
+
+class TestStudyDecksV176(unittest.TestCase):
+    """v1.76 (notes_031 F3): tagged Anki deck, Markdown notes, phrasebook export."""
+
+    ENTRY = {
+        "source_text": 'Je t\'aime <3 "beaucoup"', "situation": "Dîner entre amis!",
+        "source_language": "French", "target_language": "English",
+        "main_translation": "I love you <3",
+        "variations": [{"translation": "Love you", "english_meaning_check": "I & you"}],
+        "notes": ["Informal *register*"],
+    }
+
+    def test_anki_deck_header_escaping_and_tags(self):
+        out = plume.export_history_to_anki_deck([self.ENTRY])
+        self.assertTrue(out.startswith("#separator:tab\n#html:true\n#tags column:3\n"))
+        row = out.split("\n")[3].split("\t")
+        self.assertEqual(len(row), 3)
+        self.assertIn("&lt;3", row[0])
+        self.assertIn("&quot;beaucoup&quot;", row[0])
+        self.assertNotIn('"', row[0])
+        self.assertIn("I &amp; you", row[1])
+        self.assertEqual(row[2], "plume fr-to-en situation:diner-entre-amis")
+
+    def test_anki_tags_without_direction_or_situation(self):
+        self.assertEqual(plume._anki_entry_tags({}), "plume")
+        self.assertEqual(plume._anki_entry_tags({"source_language": "English"}), "plume en-to-fr")
+
+    def test_locked_tsv_is_still_headerless_and_unescaped(self):
+        out = plume.export_history_to_tsv([self.ENTRY])
+        self.assertFalse(out.startswith("#"))
+        self.assertIn("<3", out)
+        self.assertNotIn("&lt;", out)
+
+    def test_markdown_notes_are_opt_in(self):
+        base = plume.export_history_to_markdown([self.ENTRY])
+        self.assertNotIn("Notes:", base)
+        self.assertNotIn("Direction:", base)
+        self.assertEqual(base, plume.export_history_to_markdown([self.ENTRY], include_notes=False))
+        full = plume.export_history_to_markdown([self.ENTRY], include_notes=True)
+        self.assertIn("**Direction:** French → English", full)
+        self.assertIn("**Notes:**", full)
+        self.assertIn("Informal", full)
+
+    def test_phrasebook_exports(self):
+        entries = [{"source": "tkt", "note": "don't\tworry"}, {"source": "", "note": "x"},
+                   {"source": "a+", "note": ""}]
+        self.assertEqual(plume.export_phrasebook_to_tsv(entries), "tkt\tdon't worry\na+\t")
+        md = plume.export_phrasebook_to_markdown(entries)
+        self.assertIn("— *", md)
+        self.assertEqual(md.count("\n- "), 2)
+
+    def test_dialog_wiring(self):
+        src = _read_plume_source()
+        self.assertIn("export_history_to_anki_deck(entries)", src)
+        self.assertIn('text="Export…", width=76', src)
 
 
 if __name__ == "__main__":

@@ -12,6 +12,10 @@ This file was started on 22 November 2026 from the git commit subjects on
 
 ## [Unreleased]
 
+## [1.76] - 2026-12-15
+
+- Study decks: new tagged, HTML-safe Anki `.txt` export (the `.tsv` export is unchanged), Markdown history exports now include direction and saved notes, and the Phrasebook has an Export… button (TSV or Markdown).
+
 ## [1.75] - 2026-12-14
 
 - End thread button, Ctrl+Shift+R for Reply, and Reopen and reply in History. README now says Use as input leaves the thread alone.

@@ -2002,13 +2002,15 @@ def export_history_to_tsv(entries) -> str:
     return "\n".join(lines)
 
 
-def export_history_to_markdown(entries) -> str:
+def export_history_to_markdown(entries, include_notes=False) -> str:
     """Build a Markdown study sheet from *entries* (notes_010 Feature 3).
 
     One section per entry, in the order given, with the date, the situation
     (when recorded), the main translation and the five alternatives.
     *entries* is expected to already be filtered to favourites only.
-    Text fields are escaped with markdown_safe (v1.69).
+    Text fields are escaped with markdown_safe (v1.69). With
+    *include_notes* (v1.76, default False so existing output is unchanged)
+    each section also gets its direction and any saved notes.
     """
     lines = ["# Plume — favourite translations", ""]
     for entry in entries:
@@ -2020,6 +2022,11 @@ def export_history_to_markdown(entries) -> str:
         situation = markdown_safe(entry.get("situation"))
         if situation:
             lines.append("**Situation:** {}".format(situation))
+        if include_notes:
+            source_lang = markdown_safe(entry.get("source_language"))
+            target_lang = markdown_safe(entry.get("target_language"))
+            if source_lang and target_lang:
+                lines.append("**Direction:** {} → {}".format(source_lang, target_lang))
         lines.append("")
         lines.append("**Main translation:** {}".format(
             markdown_safe(entry.get("main_translation"))
@@ -2036,8 +2043,101 @@ def export_history_to_markdown(entries) -> str:
                     lines.append("- {} — *{}*".format(translation, meaning))
                 else:
                     lines.append("- {}".format(translation))
+        notes = entry.get("notes") if include_notes else None
+        if isinstance(notes, list):
+            shown = [markdown_safe(n) for n in notes if isinstance(n, str)]
+            shown = [n for n in shown if n]
+            if shown:
+                lines.append("")
+                lines.append("**Notes:**")
+                lines.append("")
+                lines.extend("- {}".format(n) for n in shown)
         lines.append("")
     return "\n".join(lines).rstrip() + "\n"
+
+
+# --- Tagged Anki deck and phrasebook exports (v1.76, notes_031 F3) ---------
+ANKI_DECK_HEADER = "#separator:tab\n#html:true\n#tags column:3\n"
+
+
+def _anki_html_field(value) -> str:
+    """Flatten then HTML-escape one field so Anki's HTML mode shows it as text."""
+    return html.escape(_export_field(value), quote=True)
+
+
+def _anki_tag_slug(value) -> str:
+    """ASCII alphanumeric-and-hyphen tag text; empty when nothing survives."""
+    ascii_text = unicodedata.normalize("NFKD", str(value or "")).encode(
+        "ascii", "ignore"
+    ).decode("ascii")
+    return re.sub(r"[^a-z0-9]+", "-", ascii_text.lower()).strip("-")[:40].strip("-")
+
+
+def _anki_entry_tags(entry) -> str:
+    tags = ["plume"]
+    source = str(entry.get("source_language") or "").strip().lower()
+    if source.startswith("fr"):
+        tags.append("fr-to-en")
+    elif source.startswith("en"):
+        tags.append("en-to-fr")
+    slug = _anki_tag_slug(entry.get("situation"))
+    if slug:
+        tags.append("situation:" + slug)
+    return " ".join(tags)
+
+
+def export_history_to_anki_deck(entries) -> str:
+    """Anki 2.1.54+ import file: header directives, HTML-escaped, tagged (v1.76).
+
+    A separate function from export_history_to_tsv, which stays the
+    byte-locked headerless two-column export. Every field is escaped with
+    html.escape(quote=True) before "<br>" joins, so "<3" and quotes survive
+    both Anki's field parser and its HTML renderer; no raw quote remains to
+    be read as CSV quoting.
+    """
+    lines = []
+    for entry in entries:
+        front_parts = [_anki_html_field(entry.get("source_text"))]
+        situation = _anki_html_field(entry.get("situation"))
+        if situation:
+            front_parts.append("Situation: {}".format(situation))
+        back_parts = [_anki_html_field(entry.get("main_translation"))]
+        for variation in entry.get("variations", []):
+            translation = _anki_html_field(variation.get("translation"))
+            meaning = _anki_html_field(variation.get("english_meaning_check"))
+            if translation:
+                back_parts.append(
+                    "{} ({})".format(translation, meaning) if meaning else translation
+                )
+        lines.append("{}\t{}\t{}".format(
+            "<br>".join(p for p in front_parts if p),
+            "<br>".join(p for p in back_parts if p),
+            _anki_entry_tags(entry),
+        ))
+    return ANKI_DECK_HEADER + "\n".join(lines) + ("\n" if lines else "")
+
+
+def export_phrasebook_to_tsv(entries) -> str:
+    """Two-column source/note TSV for the working phrasebook (v1.76)."""
+    return "\n".join(
+        "{}\t{}".format(_export_field(e.get("source")), _export_field(e.get("note")))
+        for e in entries if isinstance(e, dict) and _export_field(e.get("source"))
+    )
+
+
+def export_phrasebook_to_markdown(entries) -> str:
+    """Markdown list of phrasebook source / note pairs, escaped (v1.76)."""
+    lines = ["# Plume — phrasebook", ""]
+    for e in entries:
+        if not isinstance(e, dict):
+            continue
+        source = markdown_safe(e.get("source"))
+        note = markdown_safe(e.get("note"))
+        if not source:
+            continue
+        lines.append("- {} — *{}*".format(source, note) if note else "- {}".format(source))
+    lines.append("")
+    return "\n".join(lines)
 
 
 def iter_meaning_check_rows(entries):
@@ -5248,13 +5348,16 @@ if GUI_AVAILABLE:
                 defaultextension=".tsv",
                 filetypes=[
                     ("Anki TSV deck", "*.tsv"),
+                    ("Anki tagged deck (HTML-safe)", "*.txt"),
                     ("Markdown study sheet", "*.md"),
                 ],
             )
             if not path:
                 return
             if path.lower().endswith(".md"):
-                content = export_history_to_markdown(entries)
+                content = export_history_to_markdown(entries, include_notes=True)
+            elif path.lower().endswith(".txt"):
+                content = export_history_to_anki_deck(entries)
             else:
                 content = export_history_to_tsv(entries)
             try:
@@ -5559,7 +5662,11 @@ if GUI_AVAILABLE:
             ctk.CTkButton(
                 book_actions_row, text="Delete book", width=95, fg_color="gray30",
                 command=self._delete_selected_book,
-            ).grid(row=0, column=2)
+            ).grid(row=0, column=2, padx=(0, 6))
+            ctk.CTkButton(
+                book_actions_row, text="Export…", width=76, fg_color="gray30",
+                command=self._export_phrasebook,
+            ).grid(row=0, column=3)
 
             add_row = ctk.CTkFrame(self, fg_color="transparent")
             add_row.grid(row=2, column=0, sticky="ew", padx=12, pady=(8, 4))
@@ -5639,6 +5746,30 @@ if GUI_AVAILABLE:
             """
             self._loaded_book_id = None
             self.book_var.set(PHRASEBOOK_UNSAVED)
+
+        def _export_phrasebook(self):
+            """Write the working list as TSV or Markdown (v1.76). Local only."""
+            if not self._entries:
+                self.notice.configure(text="Nothing to export yet.")
+                return
+            path = filedialog.asksaveasfilename(
+                title="Export phrasebook",
+                defaultextension=".tsv",
+                filetypes=[("Two-column TSV", "*.tsv"), ("Markdown list", "*.md")],
+            )
+            if not path:
+                return
+            if path.lower().endswith(".md"):
+                content = export_phrasebook_to_markdown(self._entries)
+            else:
+                content = export_phrasebook_to_tsv(self._entries)
+            try:
+                write_text_atomic(path, content)
+            except OSError:
+                self.notice.configure(text="Could not write the export file.")
+                return
+            self.notice.configure(text="Exported {} phrase{}.".format(
+                len(self._entries), "" if len(self._entries) == 1 else "s"))
 
         def _save_phrasebook_dialog(self):
             if not self._entries:
