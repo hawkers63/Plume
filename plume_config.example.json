@@ -34,5 +34,6 @@
   "speech_rate": 1.0,
   "show_signoff_drawer": false,
   "quick_translate_quiet": false,
+  "preserve_speech_pitch": false,
   "quick_translate_hotkey": false
 }

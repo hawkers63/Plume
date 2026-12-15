@@ -10,7 +10,25 @@ and Codex CLI. Update it at the end of every session.
 
 ---
 
-## 2026-12-14 — Brief: next / v1.74 prep (Eve) — Claude Code
+## 2026-12-15 (Europe/London) — Claude Code (claude-sonnet-5-5), v1.79
+
+- **Branch / commit:** main, one commit "v1.79 - Slower speech keeps its pitch" on top of 2ef7e68. Not pushed, tagged or released; Quill pushes after Mark approves.
+- **Done:** v1.79 built. `time_stretch_pcm16()` (stdlib WSOLA, 30 ms frames, 240-sample hop, coarse-to-fine search) and `build_speech_wav_bytes()` (odd-byte trim lives here; `pcm_to_wav_bytes` untouched). Opt-in `preserve_speech_pitch` (default off) with Settings checkbox "Preserve voice pitch during slow playback". Shift+Click on Speak, Speak source and each alternative's Speak plays once at 0.75× with no change to `speech_rate_var` or the config. WSOLA runs on daemon workers for fresh synthesis and cached replay (`_play_if_current` keeps the `_speech_request_id` stale check). `speech_rate_note` hides the pitch caveat when preservation is on. Phrasebook footnote `wraplength` 500 to 420 (it clipped at the 460 px minimum). `APP_VERSION` 1.79; `plume_config.example.json` gained the key.
+- **Tests:** 760 before, 777 after, all OK (17 new: `TestPitchPreservingSpeechStretch`, `TestPitchPreservingSpeechWiring`). Measured: WSOLA about 240 ms for 3 s of audio; a faked fresh and cached run gave 16,000 Hz WAVs at 1.33× length with the option on, 12,000 Hz with it off, and the saved rate stayed Normal after a Shift+Click.
+- **Outstanding checks** (scratch copy, real Windows 11 fonts; live API and hardware not used):
+  - v1.75 End thread: fits beside "Thread on" at 1000x600 with a live thread (right edge 458 of 458 px row). The window minimum is 1000x600, so 920x600 cannot be set; it clamps to 1000.
+  - v1.76 Phrasebook at 460 px: the four-button row fits (ends at 371 px); the footnote clipped, fixed as above.
+  - v1.77 drawer expanded at 1000x600: left pane fits; the right pane scrolls as designed.
+  - v1.78 quiet Quick translate: with a withdrawn window the clipboard was read, the input filled and the run started with the window still hidden. The global chord itself was NOT tested: Ctrl+Shift+T is already registered by a running Plume.exe on this machine, so the scratch copy could not claim it (one test keypress may have reached that instance; the clipboard held only "Bonjour, ça va ?").
+  - v1.73 reply quote on Windows 11 at 1000x600: "In reply to: …" sits on one line in the shared caption cell, Translate still visible.
+- **Known issues:** at 1000x600 the right-pane "Copy main translation" label is clipped ("py main translati") because Speak, Stop and Use as input take fixed widths. Pre-existing, not changed; wants a decision. Listening quality of WSOLA output not judged by ear.
+- **Docs wording fixed:** brief title above, ROADMAP "are queued" line, and ROADMAP_ARCHIVE: I corrected the archive heading and the ROADMAP link text to say v1.1–v1.72 (v1.73 stays in ROADMAP.md) instead of moving the section. `docs/SESSION_HANDOFF_ARCHIVE.md` left on disk, ignored, unstaged.
+- **Files touched:** plume.py, tests/test_translator_logic.py, plume_config.example.json, CHANGELOG.md, ROADMAP.md, ROADMAP_ARCHIVE.md, docs/SESSION_HANDOFF.md.
+- **Next:** Mark to approve the push; listen to 0.75× with the option on; decide on the Copy main translation clipping.
+
+---
+
+## 2026-12-14 — Brief: v1.74–v1.78 (Eve) — Claude Code
 
 - **Done:** audited notes_031 (file is `notes_031.txt`, not `notes_31`) against plume.py v1.73; scoped its six features into queued releases v1.74–v1.79 in `ROADMAP.md` (retries, End thread, study decks, sign-off drawer, Windows ergonomics, pitch-preserving slow speech), with corrections to the spec's snippets (no `_http_post_raw`/second retry loop; no `time.sleep` on Tk thread; `pcm_to_wav_bytes` stays locked).
 - **v1.74 built** (plume.py, tests; 739 tests OK; 6 s launch smoke OK; no layout change). Retry-detail callback fed from the existing loop; TTS loop still announces before its budget check (left as is). v1.73 tag push failed: no GitHub credentials in this shell.

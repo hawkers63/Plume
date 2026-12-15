@@ -11,9 +11,9 @@ protection; changes reviewed and pushed manually per `AGENTS.md` (no auto-push).
 
 ---
 
-**Current shipped version:** `v1.78` (Windows ergonomics). `v1.79` are queued below (from notes_031, audited against `plume.py` v1.73).
+**Current version:** `v1.79` (Slower speech keeps its pitch; built, awaiting push). Every release from notes_031 is now built (audited against `plume.py` v1.73).
 
-> **Archive:** Full release specs (`v1.1` through `v1.73`) and sequencing notes live verbatim in [`ROADMAP_ARCHIVE.md`](ROADMAP_ARCHIVE.md).
+> **Archive:** Full release specs (`v1.1` through `v1.72`; the v1.73 section stays below in this file) and sequencing notes live verbatim in [`ROADMAP_ARCHIVE.md`](ROADMAP_ARCHIVE.md).
 
 ## Queued: notes_031 scoped into releases
 
@@ -54,7 +54,7 @@ not drop-ins; each release below lists the corrections they need.
   (default False), tray "Quick translate clipboard", `ShortcutsDialog` on `F1`/`Ctrl+/`.
   **Correction:** the snippet's clipboard helpers call `time.sleep` on the Tk thread;
   use `after()`-based retries instead.
-- **v1.79 — Slower speech keeps its pitch.** F2, last (largest, riskiest). Stdlib WSOLA
+- **v1.79 — Slower speech keeps its pitch.** *Built.* F2, last (largest, riskiest). Stdlib WSOLA
   `time_stretch_pcm16()` and `build_speech_wav_bytes()`, opt-in
   `preserve_speech_pitch` (default False), `Shift+Click` one-shot 0.75×, worker thread
   for fresh synthesis **and** cached replay (the snippet covers only cached).

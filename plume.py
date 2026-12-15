@@ -34,12 +34,15 @@ module and exercise the logic without a display or CustomTkinter installed.
 
 from __future__ import annotations
 
+import array
 import ctypes
 import difflib
 import html
 import http.client
 import io
 import json
+import math
+import operator
 import os
 import re
 import secrets
@@ -101,7 +104,7 @@ except Exception:  # pragma: no cover
 # ===========================================================================
 
 APP_NAME = "Plume"
-APP_VERSION = "1.78"
+APP_VERSION = "1.79"
 APP_TITLE = "Plume \u2014 French \u2194 English conversation helper"
 # Ensure this release metadata aligns with COPYRIGHT and LICENSE.
 APP_COPYRIGHT = (
@@ -1034,11 +1037,123 @@ def speech_rate_from_label(label) -> float:
 SPEECH_RATE_PITCH_NOTE = "Slower playback also lowers the voice's pitch."
 
 
-def speech_rate_note(factor) -> str:
-    """The pitch note for a slower rate, empty at Normal (v1.72)."""
-    if normalise_speech_rate(factor) == SPEECH_RATE_NORMAL:
+def speech_rate_note(factor, preserve_pitch=False) -> str:
+    """The pitch note for a slower rate, empty at Normal (v1.72).
+
+    Empty too when pitch preservation is on (v1.79): the caveat is untrue.
+    """
+    if preserve_pitch or normalise_speech_rate(factor) == SPEECH_RATE_NORMAL:
         return ""
     return SPEECH_RATE_PITCH_NOTE
+
+
+# v1.79 (notes_031 F2): pitch-preserving slow playback. Rates below this are
+# never produced (the menu stops at 0.75), so the stretcher declines them.
+SPEECH_PITCH_PRESERVE_MIN_RATE = 0.5
+
+
+def time_stretch_pcm16(pcm_data, rate, sample_rate=ELEVENLABS_SAMPLE_RATE):
+    """Slow 16-bit little-endian mono PCM without changing its pitch.
+
+    Pure standard-library WSOLA: 30 ms frames, a 50 % overlapped periodic
+    Hann window, an analysis hop of round(synth_hop * rate) and a coarse-to-
+    fine cross-correlation search around each analysis position. *rate* is
+    the playback speed (0.75 gives 4/3 of the length). Anything outside
+    [SPEECH_PITCH_PRESERVE_MIN_RATE, 1.0), or a clip under two frames, is
+    returned unchanged (whole samples only).
+    """
+    if not isinstance(pcm_data, (bytes, bytearray)) or not pcm_data:
+        return b""
+    usable = len(pcm_data) - (len(pcm_data) % 2)
+    if usable < 4:
+        return bytes(pcm_data[:usable])
+    if not (SPEECH_PITCH_PRESERVE_MIN_RATE <= rate < SPEECH_RATE_NORMAL):
+        return bytes(pcm_data[:usable])
+
+    samples = array.array("h")
+    samples.frombytes(bytes(pcm_data[:usable]))
+    if sys.byteorder != "little":
+        samples.byteswap()
+    total = len(samples)
+    win_len = max(64, int(round(sample_rate * 0.030)) // 2 * 2)
+    if total < win_len * 2:
+        return bytes(pcm_data[:usable])
+
+    synth_hop = win_len // 2
+    analysis_hop = max(1, int(round(synth_hop * rate)))
+    radius = max(16, int(round(sample_rate * 0.008)))
+    hann = [0.5 * (1.0 - math.cos(2.0 * math.pi * i / win_len))
+            for i in range(win_len)]
+    mul = operator.mul
+    frames = (total - win_len) // analysis_hop + 1
+    out = [0.0] * (frames * synth_hop + win_len)
+
+    # Frame 0: untouched leading half, Hann fade-out for the trailing half.
+    for i in range(synth_hop):
+        out[i] = float(samples[i])
+    for i in range(synth_hop, win_len):
+        out[i] = samples[i] * hann[i]
+
+    prev = 0
+    out_pos = synth_hop
+    step = 1
+    while True:
+        target = step * analysis_hop
+        if target + win_len > total:
+            break
+        natural = prev + synth_hop
+        chosen = target
+        if natural + synth_hop <= total:
+            low = max(0, target - radius)
+            high = min(total - win_len, target + radius)
+            ref = samples[natural:natural + synth_hop]
+            ref_coarse = ref[::4]
+            best, best_score = target, None
+            for cand in range(low, high + 1, 4):
+                score = sum(map(mul, ref_coarse,
+                                samples[cand:cand + synth_hop:4]))
+                if best_score is None or score > best_score:
+                    best, best_score = cand, score
+            ref_fine = ref[::2]
+            coarse_best, best_score = best, None
+            for cand in range(max(low, coarse_best - 4),
+                              min(high, coarse_best + 4) + 1):
+                score = sum(map(mul, ref_fine,
+                                samples[cand:cand + synth_hop:2]))
+                if best_score is None or score > best_score:
+                    best, best_score = cand, score
+            chosen = best
+        segment = samples[chosen:chosen + win_len]
+        for i, value in enumerate(map(mul, segment, hann)):
+            out[out_pos + i] += value
+        prev = chosen
+        out_pos += synth_hop
+        step += 1
+
+    stretched = array.array("h", (
+        max(-32768, min(32767, int(round(v)))) for v in out[:out_pos + synth_hop]
+    ))
+    if sys.byteorder != "little":
+        stretched.byteswap()
+    return stretched.tobytes()
+
+
+def build_speech_wav_bytes(pcm_data, rate_factor=SPEECH_RATE_NORMAL,
+                           preserve_pitch=False) -> bytes:
+    """WAV bytes for raw 16 kHz mono PCM at *rate_factor* (v1.79).
+
+    Off (the default): the v1.78 header-rate trick, instant, lower pitch.
+    On and slowed: WSOLA-stretched PCM at the native 16,000 Hz rate. A
+    trailing odd byte is dropped here; pcm_to_wav_bytes stays untouched.
+    """
+    rate = normalise_speech_rate(rate_factor)
+    pcm = bytes(pcm_data)
+    pcm = pcm[:len(pcm) - (len(pcm) % 2)]
+    if preserve_pitch and rate < SPEECH_RATE_NORMAL:
+        return pcm_to_wav_bytes(
+            time_stretch_pcm16(pcm, rate), sample_rate=ELEVENLABS_SAMPLE_RATE,
+        )
+    return pcm_to_wav_bytes(pcm, sample_rate=speech_sample_rate(rate))
 
 
 # Right-hand status lines an in-flight action owns (v1.73, notes_030 2.2).
@@ -1222,6 +1337,7 @@ DEFAULT_CONFIG = {
     "lowercase_output": False,
     "speech_rate": SPEECH_RATE_NORMAL,
     "show_signoff_drawer": False,
+    "preserve_speech_pitch": False,
     "quick_translate_quiet": False,
     "quick_translate_hotkey": False,
 }
@@ -1348,6 +1464,7 @@ def load_config():
     config["lowercase_output"] = bool(config.get("lowercase_output"))
     config["speech_rate"] = normalise_speech_rate(config.get("speech_rate"))
     config["show_signoff_drawer"] = bool(config.get("show_signoff_drawer"))
+    config["preserve_speech_pitch"] = bool(config.get("preserve_speech_pitch"))
     config["quick_translate_quiet"] = bool(config.get("quick_translate_quiet"))
     config["quick_translate_hotkey"] = bool(config.get("quick_translate_hotkey"))
 
@@ -4709,6 +4826,15 @@ if GUI_AVAILABLE:
             )
             self.elevenlabs_voice_entry.grid(row=row, column=0, sticky="ew", **pad)
             row += 1
+            # v1.79: opt-in WSOLA stretch so slow playback keeps its pitch.
+            self.preserve_pitch_var = ctk.BooleanVar(
+                value=bool(self._config.get("preserve_speech_pitch"))
+            )
+            ctk.CTkCheckBox(
+                body, text="Preserve voice pitch during slow playback",
+                variable=self.preserve_pitch_var,
+            ).grid(row=row, column=0, sticky="w", **pad)
+            row += 1
 
             # The live conversational controls (direction, French form, and the
             # Me/You gender agreement) live on the main toolbar and are persisted
@@ -4999,6 +5125,7 @@ if GUI_AVAILABLE:
                 self.elevenlabs_voice_entry.get().strip() or DEFAULT_ELEVENLABS_VOICE_ID
             )
             self._config["elevenlabs_privacy_ack"] = bool(self.elevenlabs_privacy_var.get())
+            self._config["preserve_speech_pitch"] = bool(self.preserve_pitch_var.get())
             self._config["always_on_top"] = bool(self.always_on_top_var.get())
             self._config["french_typography"] = bool(self.french_typography_var.get())
             self._config["fallback_to_ollama"] = bool(self.fallback_to_ollama_var.get())
@@ -5735,7 +5862,7 @@ if GUI_AVAILABLE:
                 text="The working list is local and cleared with Clear. "
                      "Saved books live in plume_config.json and are never "
                      "sent to the model.",
-                text_color="gray60", wraplength=500, justify="left",
+                text_color="gray60", wraplength=420, justify="left",
             ).grid(row=5, column=0, sticky="w", padx=12, pady=(8, 0))
 
             self.notice = ctk.CTkLabel(self, text="", text_color="gray70")
@@ -6765,6 +6892,7 @@ if GUI_AVAILABLE:
                 fg_color="gray30",
             )
             self.speak_source_btn.grid(row=0, column=3, padx=(0, 6))
+            self._bind_slow_speak(self.speak_source_btn, self._source_speech_text)
             self.reply_btn = ctk.CTkButton(
                 buttons, text="Reply", width=80, command=self._reply,
                 fg_color="gray30",
@@ -7006,6 +7134,7 @@ if GUI_AVAILABLE:
                 state="disabled",
             )
             self.speak_main_btn.grid(row=0, column=1, padx=(0, 8))
+            self._bind_slow_speak(self.speak_main_btn, lambda: self._current_main)
             # Stop is always enabled: winsound.PlaySound(None, SND_PURGE) is a
             # safe no-op when nothing is currently playing, so there is no
             # extra state to track.
@@ -7327,7 +7456,9 @@ if GUI_AVAILABLE:
                 save_config(self.config_data)
             except ConfigError:
                 pass  # best-effort; the preference still applies this session
-            note = speech_rate_note(rate)
+            note = speech_rate_note(
+                rate, preserve_pitch=bool(self.config_data.get("preserve_speech_pitch")),
+            )
             current = self.status_label.cget("text")
             if note:
                 # v1.73: a request or replay that owns the line keeps it. The
@@ -7337,6 +7468,20 @@ if GUI_AVAILABLE:
                     self._refresh_status(state=note)
             elif SPEECH_RATE_PITCH_NOTE in current:
                 self._refresh_status()
+
+        def _bind_slow_speak(self, button, text_getter):
+            """Shift+Click on a Speak button plays once at 0.75x (v1.79).
+
+            One-off: the rate menu and the saved config are left alone. The
+            bound class handler is replaced, so the normal command does not
+            also fire.
+            """
+            def _on_shift_click(_event):
+                if str(button.cget("state")) == "normal":
+                    self._speak(text_getter(), rate_override=SLOW_SPEECH_RATE_FACTOR)
+                return "break"
+
+            button.bind("<Shift-Button-1>", _on_shift_click)
 
         def _speak_source(self):
             """Pronounce the source, not the translation (v1.58).
@@ -7348,8 +7493,10 @@ if GUI_AVAILABLE:
             yet, so the button is also useful before translating. Raw text
             only, never a finishing touch — matching Speak.
             """
-            text = (self._result_source_text or self._input_text()).strip()
-            self._speak(text)
+            self._speak(self._source_speech_text())
+
+        def _source_speech_text(self):
+            return (self._result_source_text or self._input_text()).strip()
 
         def _result_is_french(self) -> bool:
             return (self._current_result or {}).get("target_language") == FRENCH
@@ -8825,7 +8972,7 @@ if GUI_AVAILABLE:
                 self.favourite_btn.configure(text="★ Favourited", state="disabled")
             self._show_result_advisories(entry)
 
-        def _speak(self, text):
+        def _speak(self, text, rate_override=None):
             """Synthesise and play *text* aloud via ElevenLabs.
 
             Off the UI thread, mirroring _translate's worker pattern. Always
@@ -8840,7 +8987,13 @@ if GUI_AVAILABLE:
             snapshot = dict(self.config_data)
             # Read once per click (v1.58), not continuously: a rate change
             # mid-playback must not affect audio already in flight.
-            rate_factor = speech_rate_from_label(self.speech_rate_var.get())
+            # rate_override (v1.79 Shift+Click) is a one-off: the menu and the
+            # saved config are never touched.
+            if rate_override is not None:
+                rate_factor = normalise_speech_rate(rate_override)
+            else:
+                rate_factor = speech_rate_from_label(self.speech_rate_var.get())
+            preserve_pitch = bool(snapshot.get("preserve_speech_pitch"))
             cache_key = speech_cache_key(
                 snapshot.get("elevenlabs_voice_id"),
                 DEFAULT_ELEVENLABS_MODEL,
@@ -8851,11 +9004,33 @@ if GUI_AVAILABLE:
                 # A replay sends nothing anywhere, so it needs neither the
                 # API key nor the privacy notice; only the rate is re-applied.
                 self._speech_request_id += 1
+                replay_id = self._speech_request_id
                 self._new_speech_cancel()
-                self._play_wav_bytes(pcm_to_wav_bytes(
-                    cached, sample_rate=speech_sample_rate(rate_factor),
-                ))
-                self._refresh_status(state="Speaking again.")
+                if preserve_pitch and rate_factor < SPEECH_RATE_NORMAL:
+                    # WSOLA takes ~230 ms per 3 s: never on the Tk thread.
+                    self._stop_speech()
+                    self._refresh_status(state="Speaking slowly…")
+
+                    def _replay_worker():
+                        try:
+                            wav = build_speech_wav_bytes(
+                                cached, rate_factor, preserve_pitch=True,
+                            )
+                        except Exception:  # pragma: no cover - defensive
+                            return
+                        try:
+                            if self.winfo_exists():
+                                self.after(0, lambda: self._play_if_current(
+                                    replay_id, wav, "Speaking again."))
+                        except tk.TclError:  # pragma: no cover - window closed
+                            pass
+
+                    threading.Thread(target=_replay_worker, daemon=True).start()
+                else:
+                    self._play_wav_bytes(
+                        build_speech_wav_bytes(cached, rate_factor, False)
+                    )
+                    self._refresh_status(state="Speaking again.")
                 return
             if not snapshot.get("elevenlabs_api_key"):
                 self.advisory.configure(
@@ -8904,7 +9079,10 @@ if GUI_AVAILABLE:
 
             def worker():
                 try:
-                    payload = ("ok", call_elevenlabs_tts(snapshot, text))
+                    pcm = call_elevenlabs_tts(snapshot, text)
+                    # Built here, off the Tk thread (WSOLA when enabled).
+                    wav = build_speech_wav_bytes(pcm, rate_factor, preserve_pitch)
+                    payload = ("ok", (pcm, wav))
                 except BackendError as exc:
                     payload = ("error", str(exc))
                 except Exception as exc:  # pragma: no cover - defensive
@@ -8936,12 +9114,21 @@ if GUI_AVAILABLE:
                 self.advisory.configure(text=data)
                 self.advisory.grid()
                 return
+            if isinstance(data, tuple):
+                pcm, wav = data
+            else:  # raw PCM: header-rate WAV, as before v1.79
+                pcm, wav = data, build_speech_wav_bytes(data, rate_factor)
             self._speech_cache = remember_speech_pcm(
-                self._speech_cache, cache_key, data
+                self._speech_cache, cache_key, pcm
             )
-            self._play_wav_bytes(pcm_to_wav_bytes(
-                data, sample_rate=speech_sample_rate(rate_factor),
-            ))
+            self._play_wav_bytes(wav)
+
+        def _play_if_current(self, speech_request_id, wav_bytes, status_text):
+            """Play WAV built on a worker unless a newer request superseded it."""
+            if result_is_stale(speech_request_id, self._speech_request_id):
+                return
+            self._play_wav_bytes(wav_bytes)
+            self._refresh_status(state=status_text)
 
         def _stop_speech(self):
             """Stop any in-progress playback. Best-effort; safe if none plays."""
@@ -9617,10 +9804,14 @@ if GUI_AVAILABLE:
                 buttons, text="Copy", width=80,
                 command=lambda t=variation["translation"]: self._copy_variation(t),
             ).grid(row=1, column=0, pady=(0, 4))
-            ctk.CTkButton(
+            variation_speak = ctk.CTkButton(
                 buttons, text="Speak", width=80,
                 command=lambda t=variation["translation"]: self._speak(t),
-            ).grid(row=2, column=0)
+            )
+            variation_speak.grid(row=2, column=0)
+            self._bind_slow_speak(
+                variation_speak, lambda t=variation["translation"]: t
+            )
 
             return card
 

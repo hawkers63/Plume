@@ -6578,5 +6578,152 @@ class TestWindowsErgonomicsV178(unittest.TestCase):
         self.assertIn('self.bind("<Control-slash>", self._shortcuts_shortcut)', src)
 
 
+def _sine_pcm(freq_hz=150, seconds=1.5, sr=16000, amp=12000):
+    import array as _array
+    import math as _math
+    return _array.array("h", (
+        int(amp * _math.sin(2 * _math.pi * freq_hz * i / sr))
+        for i in range(int(sr * seconds))
+    )).tobytes()
+
+
+def _zero_crossings(pcm, start, stop):
+    import array as _array
+    samples = _array.array("h")
+    samples.frombytes(pcm)
+    part = samples[start:stop]
+    return sum(1 for a, b in zip(part, part[1:]) if a < 0 <= b)
+
+
+class TestPitchPreservingSpeechStretch(unittest.TestCase):
+    """v1.79, notes_031 F2: WSOLA slow playback and its wiring."""
+
+    def test_length_scales_by_the_inverse_rate(self):
+        pcm = _sine_pcm()
+        for rate in (0.75, 0.8):
+            out = plume.time_stretch_pcm16(pcm, rate)
+            self.assertEqual(len(out) % 2, 0)
+            self.assertAlmostEqual(len(out) / len(pcm), 1 / rate, delta=0.05)
+
+    def test_pitch_period_is_preserved(self):
+        out = plume.time_stretch_pcm16(_sine_pcm(150), 0.75)
+        # One second of output well inside the clip: about 150 cycles.
+        crossings = _zero_crossings(out, 16000, 32000)
+        self.assertAlmostEqual(crossings, 150, delta=3)
+
+    def test_out_of_range_or_tiny_input_is_returned_unstretched(self):
+        pcm = _sine_pcm(seconds=0.5)
+        self.assertEqual(plume.time_stretch_pcm16(pcm, 1.0), pcm)
+        self.assertEqual(plume.time_stretch_pcm16(pcm, 0.1), pcm)
+        self.assertEqual(plume.time_stretch_pcm16(b"", 0.75), b"")
+        self.assertEqual(plume.time_stretch_pcm16(b"\x01\x00\x02", 0.75), b"\x01\x00")
+        short = _sine_pcm(seconds=0.02)
+        self.assertEqual(plume.time_stretch_pcm16(short, 0.75), short)
+
+    def test_stretch_is_deterministic(self):
+        pcm = _sine_pcm(seconds=0.5)
+        self.assertEqual(plume.time_stretch_pcm16(pcm, 0.8),
+                         plume.time_stretch_pcm16(pcm, 0.8))
+
+    def _frames(self, wav):
+        with wave.open(io.BytesIO(wav)) as w:
+            return w.getframerate(), w.getnframes()
+
+    def test_preserve_on_keeps_the_native_frame_rate(self):
+        pcm = _sine_pcm(seconds=0.5)
+        rate, frames = self._frames(
+            plume.build_speech_wav_bytes(pcm, 0.75, preserve_pitch=True))
+        self.assertEqual(rate, 16000)
+        self.assertGreater(frames, len(pcm) // 2)
+
+    def test_default_off_matches_v1_78_header_rate_scaling(self):
+        pcm = _sine_pcm(seconds=0.5)
+        for rate in plume.SPEECH_RATES:
+            self.assertEqual(
+                plume.build_speech_wav_bytes(pcm, rate),
+                plume.pcm_to_wav_bytes(
+                    pcm, sample_rate=plume.speech_sample_rate(rate)),
+            )
+        self.assertEqual(self._frames(plume.build_speech_wav_bytes(pcm, 0.75))[0],
+                         12000)
+
+    def test_preserve_on_at_normal_speed_is_untouched(self):
+        pcm = _sine_pcm(seconds=0.5)
+        self.assertEqual(
+            plume.build_speech_wav_bytes(pcm, 1.0, preserve_pitch=True),
+            plume.pcm_to_wav_bytes(pcm),
+        )
+
+    def test_odd_byte_is_trimmed_in_build_not_in_pcm_to_wav(self):
+        wav = plume.build_speech_wav_bytes(b"\x01\x00\x02\x00\xff", 1.0)
+        self.assertEqual(self._frames(wav)[1], 2)
+        wav = plume.build_speech_wav_bytes(
+            b"\x01\x00\x02\x00\xff", 0.75, preserve_pitch=True)
+        self.assertEqual(self._frames(wav)[0], 16000)
+
+    def test_config_default_and_coercion(self):
+        self.assertIs(plume.DEFAULT_CONFIG["preserve_speech_pitch"], False)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, plume.CONFIG_FILENAME)
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump({"preserve_speech_pitch": "yes"}, fh)
+            with mock.patch.object(plume, "config_path", return_value=path):
+                config, _error = plume.load_config()
+            self.assertIs(config["preserve_speech_pitch"], True)
+
+    def test_note_hidden_when_pitch_is_preserved(self):
+        self.assertEqual(plume.speech_rate_note(0.75, preserve_pitch=True), "")
+        self.assertEqual(plume.speech_rate_note(0.75, preserve_pitch=False),
+                         plume.SPEECH_RATE_PITCH_NOTE)
+        self.assertEqual(plume.speech_rate_note(0.75), plume.SPEECH_RATE_PITCH_NOTE)
+
+
+class TestPitchPreservingSpeechWiring(_SourceGuards, unittest.TestCase):
+    """v1.79: source-level guards on the Tk wiring (no window needed)."""
+
+    def _body(self, start, end):
+        src = _read_plume_source()
+        s = src.index(start)
+        return src[s:src.index(end, s)]
+
+    def test_shift_click_is_one_off_and_never_persists(self):
+        body = self._body("def _bind_slow_speak", "def _speak_source")
+        self.assertIn("<Shift-Button-1>", body)
+        self.assertIn("rate_override=SLOW_SPEECH_RATE_FACTOR", body)
+        self.assertNotIn("speech_rate_var", body)
+        self.assertNotIn("save_config", body)
+        self.assertNotIn("config_data", body)
+        self.assertEqual(plume.SLOW_SPEECH_RATE_FACTOR, 0.75)
+
+    def test_all_three_speak_buttons_get_shift_click(self):
+        src = _read_plume_source()
+        self.assertEqual(src.count("self._bind_slow_speak("), 3 + 0)
+
+    def test_speak_override_does_not_touch_the_menu_or_config(self):
+        body = self._body("def _speak(self, text, rate_override", "def _deliver_speech")
+        self.assertIn("normalise_speech_rate(rate_override)", body)
+        self.assertNotIn("speech_rate_var.set", body)
+        self.assertNotIn('config_data["speech_rate"]', body)
+
+    def test_stretching_runs_on_workers_with_the_stale_check(self):
+        body = self._body("def _speak(self, text, rate_override", "def _stop_speech")
+        self.assertEqual(body.count("threading.Thread("), 2)
+        self.assertIn("build_speech_wav_bytes(pcm, rate_factor, preserve_pitch)", body)
+        self.assertIn("_play_if_current", body)
+        self.assertIn("result_is_stale(speech_request_id", body)
+
+    def test_settings_checkbox_label_and_save(self):
+        src = _read_plume_source()
+        self.assertIn('text="Preserve voice pitch during slow playback"', src)
+        self.assertIn('self._config["preserve_speech_pitch"] = bool(', src)
+
+    def test_rate_change_passes_the_setting_to_the_note(self):
+        body = self._body("def _on_speech_rate_change", "def _bind_slow_speak")
+        self.assertIn('preserve_pitch=bool(self.config_data.get("preserve_speech_pitch"))', body)
+
+    def test_app_version(self):
+        self.assertEqual(plume.APP_VERSION, "1.79")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

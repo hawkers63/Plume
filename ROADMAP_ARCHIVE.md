@@ -1,6 +1,6 @@
 # Plume — Roadmap Archive
 
-> Full release history (`v1.1` through `v1.73`) moved verbatim from `ROADMAP.md`.
+> Full release history (`v1.1` through `v1.72`) moved verbatim from `ROADMAP.md`. The v1.73 section is still in `ROADMAP.md`.
 
 ## v1.1 — current baseline (released to GitHub)
 

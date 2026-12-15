@@ -12,6 +12,10 @@ This file was started on 22 November 2026 from the git commit subjects on
 
 ## [Unreleased]
 
+## [1.79] - 2026-12-15
+
+- Slower speech keeps its pitch: opt-in Settings checkbox "Preserve voice pitch during slow playback" (`preserve_speech_pitch`, off by default) time-stretches the audio with a pure standard-library WSOLA stretcher (`time_stretch_pcm16`, `build_speech_wav_bytes`) and keeps the 16,000 Hz frame rate. Off, playback is exactly as in v1.78. Shift+Click on Speak, Speak source or an alternative's Speak plays that phrase once at 0.75× without changing the saved rate. Stretching runs on a worker thread for fresh and cached audio; the pitch note is hidden when preservation is on. Phrasebook footnote now wraps inside its 460 px minimum width.
+
 ## [1.78] - 2026-12-15
 
 - Windows ergonomics: Ctrl+Shift+T from Plume's own dialogs is no longer dropped, a busy clipboard is retried without freezing the window and reports "Clipboard is empty or busy.", opt-in quiet Quick translate (Settings) for a hidden window, a tray "Quick translate clipboard" item, and an F1 / Ctrl+/ keyboard shortcut list.
