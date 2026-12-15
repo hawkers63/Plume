@@ -12,6 +12,16 @@ This file was started on 22 November 2026 from the git commit subjects on
 
 ## [Unreleased]
 
+## [1.84] - 2026-12-15
+
+- Capture chat now **freezes the screen**: the whole display is grabbed once when a capture starts and shown, darkened, under the selection overlay, so chat cannot scroll or fade while you drag. The selection is cropped from that still (no second grab). Same area takes its own fresh still. Enter, Esc, right-click and the two-minute timeout are unchanged; without Pillow's `ImageTk` the overlay falls back to the v1.83 translucent sheet. The still lives in memory only and is dropped when the capture ends.
+- The OCR **clean-up always uses Claude**, even when Ollama is the selected translator, and never falls back to Ollama. With no Claude key it is skipped with a one-line note in the Raw OCR panel and the Tesseract text is translated as read. All v1.83 safety checks (negation, numbers, extra lines, growth, similarity) are unchanged. The privacy notice now applies to the clean-up whichever backend is selected.
+- **Capture chat** and **Same area** moved into the Translation panel heading, right-aligned at their natural width, beside the Raw OCR button; "Remember tones and profile" has its row to itself. The window is no taller at 1000x600.
+- Settings: the "Quick translate stays in the background…" label wraps instead of clipping; the clean-up label says it uses Claude.
+- **Suggest replies** (button below the translation, enabled after a capture is translated; optional Settings switch to run it automatically, off by default): Claude writes five short French replies for ESO chat, each with its English meaning and length, in a Suggested replies window. A tone choice (Friendly, Brief, Helpful, Polite decline, Humorous; remembered) reshapes the five, on top of your saved tones, writing profile, formality and variant. **Copy** puts the French only on the clipboard; **Edit** drops the reply into the input box for the normal English → French check. Replies are held to ESO's chat limit of 350 characters (a community figure, not official): longer ones are cut back to whole words with a warning. Empty, duplicate and sender-label replies ("[Name] says:", @mentions) are dropped; the prompt forbids names that are not in the captured text. Always Claude (a clear message without a key); nothing is stored.
+- README: new "Chat capture (ESO)" section (Tesseract with French data, the path setting, the buttons, the optional Ctrl+Shift+O hotkey, the clean-up pass and what it never changes, and that nothing is saved unless debug is on).
+- New config keys `capture_auto_replies` (off) and `reply_tone` (Friendly). `APP_VERSION` 1.84. Tests: 1048 to 1091.
+
 ## [1.83] - 2026-12-15
 
 - Capture chat: a **Capture chat** button (with **Same area** for the remembered rectangle) beside "Remember tones and profile", and an optional system-wide chord in Settings, off by default (Ctrl+Shift+O, or another Ctrl+Shift letter; Plume's own P, R, T and Z are refused). Plume steps aside, a full-screen translucent overlay lets you drag around the message (Enter reuses the last area; Esc or a right-click cancels; it cancels itself after two minutes), then the area is grabbed with Pillow and read by Tesseract on a worker thread, so the window never freezes.

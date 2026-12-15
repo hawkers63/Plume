@@ -433,6 +433,60 @@ Keyboard and mouse highlights:
 
 ---
 
+## Chat capture (ESO)
+
+Capture chat reads a message from the Elder Scrolls Online chat window with
+Tesseract OCR, translates it French → English and, if you ask, suggests five
+ready-to-send French replies. It is entirely manual: nothing watches the
+screen.
+
+**Install Tesseract (with French data).** Plume does not ship Tesseract.
+Install the Windows build from UB Mannheim (search for "Tesseract at UB
+Mannheim"), and on the language page of its installer **tick French**
+(`fra`). The default location is `C:\Program Files\Tesseract-OCR\tesseract.exe`;
+if you installed elsewhere, set **Tesseract path** in Settings. Plume checks
+the path and the French data before the first capture and says what is
+missing. Pillow (`pip install pillow`) is also needed when running from
+source.
+
+**Buttons.** In the Translation panel's heading:
+
+- **Capture chat**: Plume steps aside, takes one still picture of the whole
+  screen and shows it dimmed, so chat cannot scroll or fade while you drag a
+  box around the message. Enter reuses the last area; Esc or a right-click
+  cancels (so does two minutes of inactivity).
+- **Same area**: grabs the remembered area straight away, from a fresh still.
+- **Raw OCR ▸** (after a capture): what Tesseract read, with any changed or
+  dropped words highlighted.
+- **Suggest replies** (below the translation): five short French replies,
+  each with its English meaning, a **Copy** button (French only) and an
+  **Edit** button that puts the reply in the input box for the normal
+  English → French check. Pick a tone (friendly, brief, helpful, polite
+  decline, humorous) to reshape them. Replies are held to ESO's chat limit
+  of about 350 characters and trimmed to whole words, with a warning, if
+  longer. A Settings option runs this automatically after every capture
+  (off by default).
+
+**Optional hotkey.** Settings can turn on a system-wide chord, off by
+default, **Ctrl+Shift+O** unless you choose another Ctrl+Shift letter.
+
+**Clean-up pass.** After reading, Plume can ask **Claude** to fix obvious OCR
+misreads (a wrong letter or accent, a broken apostrophe, a stray symbol). It
+always uses Claude, even when Ollama is the selected translator; with no
+Claude key it is skipped, with a note in the Raw OCR panel, and the Tesseract
+text is translated as read. It will never paraphrase, translate, complete
+or reword anything, add or drop a negation (ne, pas, plus, jamais, rien) or
+a number, change a sender name, or add lines; if the answer does that, it is
+refused and the reading is used as it was.
+
+**What is kept.** Nothing is saved: the still, the crop and the reading live
+in memory and are dropped when the capture ends or you Clear. Only if you
+turn on the debug option in Settings is each captured crop kept, under
+`notes\ocr_samples\captures` (git-ignored). Suggested replies are never
+stored, and the remembered area is just four numbers in your config.
+
+---
+
 ## Backends
 
 ### Claude (cloud)

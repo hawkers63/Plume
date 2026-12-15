@@ -11,7 +11,7 @@ protection; changes reviewed and pushed manually per `AGENTS.md` (no auto-push).
 
 ---
 
-**Current version:** `v1.83` (ESO chat capture to translation; built, awaiting push). `v1.82` (OCR proof of concept) is pushed and tagged, as are `v1.81` (Reliability follow-ups) and `v1.80` (Bug-hunt fixes from notes_032). Every release from notes_031 is now built (audited against `plume.py` v1.73).
+**Current version:** `v1.84` (Capture fixes and five ready-to-send replies; built, awaiting push). `v1.83` (ESO chat capture to translation) and `v1.82` (OCR proof of concept) are pushed and tagged, as are `v1.81` (Reliability follow-ups) and `v1.80` (Bug-hunt fixes from notes_032). Every release from notes_031 is now built (audited against `plume.py` v1.73).
 
 > **Archive:** Full release specs (`v1.1` through `v1.72`; the v1.73 section stays below in this file) and sequencing notes live verbatim in [`ROADMAP_ARCHIVE.md`](ROADMAP_ARCHIVE.md).
 
@@ -62,6 +62,15 @@ not drop-ins; each release below lists the corrections they need.
   goes in `build_speech_wav_bytes`, not there. Update `speech_rate_note` (v1.72) so the
   pitch caveat disappears when preservation is on.
 
+- **v1.84 — Capture fixes and five ready-to-send replies.** *Built.* Frozen-screen
+  capture (one whole-screen grab, shown dimmed under the overlay, selection cropped
+  from it); clean-up always on Claude and skipped with a note when no key is set;
+  Capture chat and Same area moved into the Translation heading; README "Chat
+  capture (ESO)" section; Settings label wraps. Suggest replies: five French
+  replies with English meanings, tone choice, Copy (French only) and Edit, held to
+  ESO's 350-character chat limit, Claude only, optional auto-run (off). **Still out
+  of scope:** coloured chat channels (need samples), the 20-message timed trial,
+  packaging Tesseract.
 - **v1.83 — ESO chat capture to translation (notes_033/034).** *Built.* New
   `plume_ocr.py` reuses the v1.82 pipeline from `tools/ocr_poc.py` (key-x3,
   `--psm 11`, `-l fra`). Capture chat button, Same area and an opt-in chord
@@ -70,8 +79,7 @@ not drop-ins; each release below lists the corrections they need.
   "obvious misreads" by a negation, number, length and similarity check;
   French → English translation with a collapsible Raw OCR panel. Nothing is
   saved unless debug is on. Rerun on 10 samples: primary 9/10 (10/10 after
-  the noise tidy), mean 0.43 s. **Next (v1.84):** five ready-to-send replies,
-  tone options, the 20-message timed trial, packaging Tesseract.
+  the noise tidy), mean 0.43 s. Replies and tone options followed in v1.84.
 - **v1.82 — OCR proof of concept (notes_033/034).** *Built.* Measurement only; the app
   is unchanged. `tools/ocr_poc.py` (standard library + Pillow) scores Tesseract on ESO
   chat crops over 12 preprocessing pipelines x `--psm` 6/7/11 x `fra`/`fra+eng`, with

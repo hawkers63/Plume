@@ -10,6 +10,19 @@ and Codex CLI. Update it at the end of every session.
 
 ---
 
+## 2026-12-15 (Europe/London) — Claude Code (claude-sonnet-5-5), v1.84
+
+- **Brief:** v1.84 Capture fixes and five ready-to-send replies, given in the session prompt (no written brief entry). Part A: frozen screen, Claude-only clean-up, README section, Settings label, header buttons. Part B: Suggest replies. Out of scope: coloured chat channels, the 20-message trial, packaging Tesseract. Privacy rule: no gamer tag, character names or real chat text anywhere; invented names only.
+- **Done:** (A1) `plume_ocr.grab_screen` / `crop_frozen` / `dim_frozen`; `capture_and_read(..., frozen=)`. The app grabs the whole screen once on a worker (`_capture_freeze`, after Plume steps aside), keeps it in `_capture_still` (memory only, dropped at end/cancel), `CaptureOverlay(frozen=)` shows it darkened at alpha 1.0 (falls back to the v1.83 translucent sheet without ImageTk), and the crop comes from the still: no second grab; Same area takes its own still. `CAPTURE_GRAB_DELAY_MS` removed. (A2) `claude_only_snapshot`, `claude_key_available`; `clean_up_ocr_text` always Claude, no Ollama fallback; no key gives a "nokey" summary line and the reading is translated as read; the privacy notice applies regardless of backend. (A3) README "Chat capture (ESO)". (A4) the Quick translate checkbox text wraps with a newline. (A5) Capture chat / Same area are now in the Translation heading (width 0, 24 px high, columns 2 and 3 after Raw OCR); Remember has its own row. (B) `RepliesDialog`, `suggest_replies`, `build_reply_prompt/envelope`, `parse_reply_result`, `trim_to_words`, `reply_clipboard_text`; Suggest replies button in the "Copy five" row; config `capture_auto_replies` (off) and `reply_tone` (Friendly); Settings checkbox.
+- **Tests:** 1048 to 1091, all OK (new `tests/test_v184_capture_replies.py`; two v1.83 tests updated). No network, screen, Tesseract or window in tests. Live, on a temp copy with its own config (scratchpad, backend faked, no real key): the heading buttons sit right-aligned in the Translation header at 1000x600 (window stays 1000x600; Suggest replies ends at x=975 of 987); Settings still scrolls with Save visible; the replies window with a faked Claude answer showed five rows, Copy put French only on the clipboard, Edit filled the input box; a real full-screen grab (0.05 s) shown under the overlay, a generated-event drag gave the right box and crop, Esc and Enter worked; real Tesseract read an invented on-screen line from a frozen crop.
+- **Not checked:** a real mouse drag, a real ESO window or chat fade, mixed DPI or a second monitor, live Claude for clean-up or replies (quality of the five and of the English meanings is unjudged), a frozen Plume.exe build (not touched), the Raw OCR panel open beside the three header buttons at the narrowest window (arithmetic says it fits).
+- **Limit:** ESO's chat limit is enforced at 350 characters on the French reply. That is a community figure (forum and UESP posts), not an official statement, and it may count a channel prefix. Change `ESO_CHAT_MAX_CHARS` if the game disagrees.
+- **Questions for Mark:** is 350 right in your game? The frozen still is darkened rather than layered translucently over the live screen (so nothing live shows through): OK? Should "Suggest replies" also be reachable from the hotkey flow?
+- **Files:** plume.py, plume_ocr.py, plume_config.example.json, README.md, CHANGELOG.md, ROADMAP.md, docs/SESSION_HANDOFF.md, tests/test_translator_logic.py, tests/test_v184_capture_replies.py (new). Local only: docs/SESSION_HANDOFF_ARCHIVE.md (v1.80 entry moved there). Commit "v1.84 - Capture fixes and five ready-to-send replies" on main; not pushed or tagged.
+- **Next:** Mark to try Capture chat and Suggest replies in ESO and approve the push.
+
+---
+
 ## 2026-12-15 (Europe/London) — Claude Code (claude-opus-5-5), v1.83
 
 - **Brief:** v1.83 ESO chat capture to translation, given in the session prompt (no written brief entry): rerun the 10-sample measurement, then capture (button, optional chord, translucent overlay, remembered area), Tesseract via subprocess, optional Claude clean-up, French → English with a raw OCR panel; mocked tests; housekeeping. Out of scope (v1.84): five replies, tone options, the 20-message trial, packaging Tesseract.
@@ -50,26 +63,3 @@ and Codex CLI. Update it at the end of every session.
 
 - On main, confirmed Tesseract lists French and English. Wrote the local plan in notes/01-Acrive/plume_notes_033.txt, also linked under notes/01_Active. Git ignores notes. Only this handoff is tracked for this task.
 - Planning only. No application changes or live ESO or provider tests. Next proposed step is a timed trial on 20 real messages before building the five-reply view. Capture quality and speed remain unverified.
-
----
-
-## 2026-12-15 (Europe/London) — Claude Code (claude-sonnet-5-5), v1.80
-
-- **Branch / commits:** main, three commits on top of 01c44ec: `7416cd4` v1.80 (1/3) Critical, `bb5af2d` v1.80 (2/3) Moderate, and the commit titled "v1.80 (3/3) - Strict JSON and layout fix" (see `git log`). Not pushed, tagged or released; Quill pushes after Mark approves.
-- **Done (notes_032, line numbers re-checked against HEAD; every finding reproduced):**
-  - **C1** fixed: `privacy_ack`, `elevenlabs_privacy_ack`, `save_local_history` count only as JSON `true`; other types leave them off, `load_config` returns `CONSENT_INVALID_MESSAGE`, and `_is_existing_file_malformed` treats the file as damaged. Other booleans use their declared default.
-  - **C2** fixed: `advisory_text_from_result` shows fixed messages for model prose and only exact-match trusted local notes; `format_status` shows fixed backend labels (no model name); Detect reports a count; fidelity notes are category messages. Model names are therefore gone from the status bar (deliberate).
-  - **C3** fixed: starred rows without alternatives are kept; `load_history_strict` (raises on unreadable, skipped rows, missing, blank or duplicate raw ids) guards automatic saves, Favourite and History changes and the unforced `save_history`; `recover_history_entries` + `backup_history_file` give an explicit repair (offered on opening History and on a refused change); browsing ids are stable.
-  - **M1** fixed: `_work_changed` (text, Situation, direction, edit revision) in `_deliver` and `_deliver_correction` after the id check; late warnings removed. The revision polls the Text modified flag synchronously (the queued event alone would have invalidated programmatic inserts, e.g. the correction's own text).
-  - **M2** fixed: `_cancel_speech`; Stop, edits, accepted starts and `_render_result` use it. **M3** fixed: deferred replay "Audio is still closing. Try again.", `(OSError, RuntimeError)`, fd closed on failure, retry only while the path matches, success reported only when playback started, failed stretch routed through `_deliver_speech`.
-  - **M4** fixed for worker `after()` registration and Detect ("Model selection kept."); the optional SimpleQueue was not built.
-  - **M5** fixed: reserved marker syntax (`⟦ ⟧`, literal `PHn`) refused at input when protection is on; outer-first restore; per-output Counter check against the masked input; residue refused; distinctness re-checked after restoration. A literal "PH7" in a message is now refused with a generic message (trade-off).
-  - **M6** partly fixed: shared `write_json_atomic` (unique temp, fsync, `allow_nan=False`), `ConfigWriteError`/`HistoryWriteError` so dialogs never offer force for a disk error. **Not fixed:** no inter-process lock, so two simultaneous instances can still lose an update (known limitation).
-  - **M7** fixed. **N1** fixed (`strict_json_loads`/`strict_json_load`, also rejects `1e999`, RecursionError caught).
-  - **Layout:** Speak/Stop/Use as input are 64/54/96 px, so "Copy main translation" is 173 px wide at 1000x600 (was 107, needing about 150). Before/after screenshots checked at 1000x600 and 1180x760.
-- **Not reproducible:** none.
-- **Tests:** 777 before, 847 after, all OK. No network calls. 6 s launch smoke OK; a Tk harness confirmed unchanged work delivers while an edit, an edit and undo, and a direction swap during a request are dropped.
-- **Hotkey:** the global Ctrl+Shift+T check was not run: `Plume.exe` (two processes) was running, so it was left alone.
-- **Known issues / waiting on Mark:** the Speak-pitch quality is still unheard; the notes_032 audit also flagged (not requested here) a second retry loop in `call_elevenlabs_tts` that does not honour `x-should-retry` and `bool(data.get("changes_made"))` in `parse_correction_result`; neither was changed.
-- **Files touched:** plume.py, tests/test_translator_logic.py, CHANGELOG.md, ROADMAP.md, docs/SESSION_HANDOFF.md.
-- **Next:** Mark to approve the push.

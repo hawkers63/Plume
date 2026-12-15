@@ -6763,7 +6763,7 @@ class TestPitchPreservingSpeechWiring(_SourceGuards, unittest.TestCase):
         self.assertIn('preserve_pitch=bool(self.config_data.get("preserve_speech_pitch"))', body)
 
     def test_app_version(self):
-        self.assertEqual(plume.APP_VERSION, "1.83")
+        self.assertEqual(plume.APP_VERSION, "1.84")
 
 
 class _TempFiles:
@@ -8007,7 +8007,7 @@ class TestChatCaptureV183(unittest.TestCase):
                 plume.parse_ocr_cleanup_result(raw)
             self.assertNotIn(secret, str(caught.exception))
 
-    def test_clean_up_ocr_text_uses_the_selected_backend_and_restores_tokens(self):
+    def test_clean_up_ocr_text_uses_claude_whatever_backend_and_restores_tokens(self):
         calls = []
 
         def fake_backend(snapshot, system_prompt, user_text):
@@ -8023,7 +8023,7 @@ class TestChatCaptureV183(unittest.TestCase):
         self.assertEqual(result["cleaned_text"],
                          "[Corwen] says: rdv https://example.com \u00e0 20h30")
         sent_snapshot, system_prompt, user_text = calls[0]
-        self.assertIs(sent_snapshot, snapshot)
+        self.assertEqual(sent_snapshot["backend"], "anthropic")
         self.assertEqual(system_prompt, plume.build_ocr_cleanup_prompt())
         self.assertNotIn("https://example.com", user_text)  # masked, then restored
 

@@ -59,6 +59,7 @@ OCR_TIMEOUT = 15.0
 CHECK_TIMEOUT = 10.0
 # Smaller than this, in physical pixels either way, is a click, not a box.
 MIN_SELECTION_PX = 8
+CAPTURE_DIM = 0.35  # how far the frozen still is darkened under the overlay
 DEBUG_CAPTURES_SUBDIR = os.path.join("notes", "ocr_samples", "captures")
 
 # Fixed messages: none of them ever carries chat text.
@@ -239,6 +240,47 @@ def grab_area(bbox, grab=None):
         raise CaptureError(GRAB_FAILED_MESSAGE) from None
 
 
+def grab_screen(grab=None):
+    """Grab the whole primary display once (the frozen still, v1.84).
+
+    *grab* stands in for PIL.ImageGrab.grab in tests.
+    """
+    if grab is None:
+        if not pillow_available():
+            raise CaptureError(PILLOW_MISSING_MESSAGE)
+        grab = ImageGrab.grab
+    try:
+        return grab()
+    except CaptureError:
+        raise
+    except Exception:
+        raise CaptureError(GRAB_FAILED_MESSAGE) from None
+
+
+def crop_frozen(frozen, bbox):
+    """The selected area cut from the frozen still: no second grab.
+
+    The box is in the still's own pixels (physical, as the grab). It is
+    clamped to the image; an empty result raises CaptureError.
+    """
+    try:
+        width, height = frozen.size
+        left, top, right, bottom = clamp_rect(
+            tuple(int(v) for v in bbox), width, height)
+    except (AttributeError, TypeError, ValueError):
+        raise CaptureError(GRAB_FAILED_MESSAGE) from None
+    if right - left < 1 or bottom - top < 1:
+        raise CaptureError(GRAB_FAILED_MESSAGE)
+    return frozen.crop((left, top, right, bottom))
+
+
+def dim_frozen(frozen, size, strength=CAPTURE_DIM):
+    """The still scaled to the overlay and darkened, for display only."""
+    from PIL import Image  # only reached when Pillow is present
+    shown = frozen.convert("RGB").resize(tuple(size))
+    return Image.blend(shown, Image.new("RGB", shown.size, "black"), strength)
+
+
 def preprocess(img):
     """The measured pipeline, run by tools/ocr_poc.py's own code."""
     return _poc.apply_pipeline(img, OCR_PIPELINE)
@@ -259,14 +301,16 @@ def read_image(img, tesseract_path, timeout=OCR_TIMEOUT, runner=None):
 
 
 def capture_and_read(bbox, tesseract_path, timeout=OCR_TIMEOUT, debug_dir=None,
-                     grab=None, runner=None, clock=time.perf_counter, now=None):
-    """Grab the area, optionally keep a debug copy, and read it.
+                     grab=None, runner=None, clock=time.perf_counter, now=None,
+                     frozen=None):
+    """Cut the area from the frozen still (or grab it when no still is
+    given), optionally keep a debug copy, and read it.
 
     Meant for a worker thread: it blocks for the grab and the Tesseract
     call. Raises CaptureError with a fixed, user-facing message.
     """
     started = clock()
-    img = grab_area(bbox, grab)
+    img = crop_frozen(frozen, bbox) if frozen is not None else grab_area(bbox, grab)
     saved = save_debug_capture(img, debug_dir, now) if debug_dir else ""
     reading = read_image(img, tesseract_path, timeout, runner)
     return CaptureReading(raw_text=reading.text, text=tidy_reading(reading.text),

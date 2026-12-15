@@ -41,5 +41,7 @@
   "tesseract_path": "C:\\Program Files\\Tesseract-OCR\\tesseract.exe",
   "capture_cleanup": true,
   "capture_debug_save": false,
-  "capture_last_area": []
+  "capture_last_area": [],
+  "capture_auto_replies": false,
+  "reply_tone": "Friendly"
 }
