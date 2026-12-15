@@ -11,7 +11,7 @@ protection; changes reviewed and pushed manually per `AGENTS.md` (no auto-push).
 
 ---
 
-**Current version:** `v1.84` (Capture fixes and five ready-to-send replies; built, awaiting push). `v1.83` (ESO chat capture to translation) and `v1.82` (OCR proof of concept) are pushed and tagged, as are `v1.81` (Reliability follow-ups) and `v1.80` (Bug-hunt fixes from notes_032). Every release from notes_031 is now built (audited against `plume.py` v1.73).
+**Current version:** `v1.85` (Ten replies, quick pick and copy; built, awaiting push). `v1.84` (Capture fixes and five ready-to-send replies; committed, awaiting push), `v1.83` (ESO chat capture to translation) and `v1.82` (OCR proof of concept) are pushed and tagged, as are `v1.81` (Reliability follow-ups) and `v1.80` (Bug-hunt fixes from notes_032). Every release from notes_031 is now built (audited against `plume.py` v1.73).
 
 > **Archive:** Full release specs (`v1.1` through `v1.72`; the v1.73 section stays below in this file) and sequencing notes live verbatim in [`ROADMAP_ARCHIVE.md`](ROADMAP_ARCHIVE.md).
 
@@ -62,6 +62,9 @@ not drop-ins; each release below lists the corrections they need.
   goes in `build_speech_wav_bytes`, not there. Update `speech_rate_note` (v1.72) so the
   pitch caveat disappears when preservation is on.
 
+- **v1.85 — Ten replies, quick pick and copy.** *Built.* Ten suggested replies in a
+  scrolling list, green reply buttons, Up/Down/1-9/0 selection, Ctrl+C copies the
+  selected French, Enter edits, Esc closes; keyboard-reachable Suggest replies.
 - **v1.84 — Capture fixes and five ready-to-send replies.** *Built.* Frozen-screen
   capture (one whole-screen grab, shown dimmed under the overlay, selection cropped
   from it); clean-up always on Claude and skipped with a note when no key is set;

@@ -55,6 +55,13 @@ FIVE = (
     ("Bonne chance !", "Good luck!"),
     ("À bientôt.", "See you soon."),
 )
+TEN = FIVE + (
+    ("Je t'en prie.", "You're welcome."),
+    ("Aucun problème !", "No problem!"),
+    ("Content d'aider.", "Glad to help."),
+    ("Bon jeu à toi.", "Have a good game."),
+    ("Ça marche.", "Sounds good."),
+)
 
 
 class TestFrozenCapture(unittest.TestCase):
@@ -201,16 +208,17 @@ class TestReadmeSection(unittest.TestCase):
 
 
 class TestReplyParsing(unittest.TestCase):
-    def test_five_replies_parse_in_order(self):
-        result = plume.parse_reply_result(replies_json(*FIVE))
+    def test_ten_replies_parse_in_order(self):
+        self.assertEqual(plume.REPLY_COUNT, 10)
+        result = plume.parse_reply_result(replies_json(*TEN))
         self.assertEqual([r["french"] for r in result["replies"]],
-                         [f for f, _ in FIVE])
+                         [f for f, _ in TEN])
         self.assertEqual(result["replies"][0]["english"], "Hi, thanks!")
         self.assertEqual(result["warnings"], [])
 
     def test_fenced_json_is_accepted(self):
-        raw = "```json\n" + replies_json(*FIVE) + "\n```"
-        self.assertEqual(len(plume.parse_reply_result(raw)["replies"]), 5)
+        raw = "```json\n" + replies_json(*TEN) + "\n```"
+        self.assertEqual(len(plume.parse_reply_result(raw)["replies"]), 10)
 
     def test_malformed_answers_raise_without_echoing_text(self):
         for raw in ("", "   ", "not json", "[]", "{}", '{"replies": "x"}',
@@ -226,7 +234,7 @@ class TestReplyParsing(unittest.TestCase):
             {"french": "Merci !", "english": "Thanks!"}]})
         result = plume.parse_reply_result(raw)
         self.assertEqual(len(result["replies"]), 1)
-        self.assertIn("Only 1 of 5", result["warnings"][-1])
+        self.assertIn("Only 1 of 10", result["warnings"][-1])
 
     def test_duplicates_are_dropped(self):
         raw = replies_json(("Merci !", "Thanks!"), ("merci", "Thank you"),
@@ -235,10 +243,15 @@ class TestReplyParsing(unittest.TestCase):
         self.assertEqual([r["french"] for r in result["replies"]],
                          ["Merci !", "Bonne chance"])
 
-    def test_more_than_five_keeps_the_first_five(self):
-        extra = FIVE + (("Encore un.", "One more."),)
-        result = plume.parse_reply_result(replies_json(*extra))
+    def test_five_replies_warn_that_ten_were_wanted(self):
+        result = plume.parse_reply_result(replies_json(*FIVE))
         self.assertEqual(len(result["replies"]), 5)
+        self.assertIn("Only 5 of 10", result["warnings"][-1])
+
+    def test_more_than_ten_keeps_the_first_ten(self):
+        extra = TEN + (("Encore un.", "One more."),)
+        result = plume.parse_reply_result(replies_json(*extra))
+        self.assertEqual(len(result["replies"]), 10)
         self.assertNotIn("Encore un.", [r["french"] for r in result["replies"]])
 
     def test_replies_are_single_line(self):
@@ -301,7 +314,7 @@ class TestReplyPrompts(unittest.TestCase):
 
     def test_prompt_states_the_rules(self):
         prompt = plume.build_reply_prompt(dict(plume.DEFAULT_CONFIG), "Brief")
-        self.assertIn("exactly 5", prompt)
+        self.assertIn("exactly 10", prompt)
         self.assertIn("350 characters", prompt)
         self.assertIn("appears in the message text itself", prompt)
         self.assertIn("English meaning", prompt)
@@ -349,7 +362,7 @@ class TestSuggestReplies(unittest.TestCase):
 
     def test_uses_claude_even_when_ollama_is_selected(self):
         with mock.patch.object(plume, "call_anthropic",
-                               return_value=replies_json(*FIVE)) as call, \
+                               return_value=replies_json(*TEN)) as call, \
                 mock.patch.object(plume, "call_ollama") as ollama:
             result = plume.suggest_replies(
                 self._config(anthropic_api_key="sk-test"), "Salut", "Hi", "Brief")
@@ -358,7 +371,7 @@ class TestSuggestReplies(unittest.TestCase):
         self.assertEqual(snapshot["backend"], "anthropic")
         self.assertIn("tone is: brief", system_prompt)
         self.assertIn("Salut", user_text)
-        self.assertEqual(len(result["replies"]), 5)
+        self.assertEqual(len(result["replies"]), 10)
 
     def test_a_claude_failure_does_not_fall_back_to_ollama(self):
         with mock.patch.object(plume, "call_anthropic",

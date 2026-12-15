@@ -10,6 +10,18 @@ and Codex CLI. Update it at the end of every session.
 
 ---
 
+## 2026-12-15 (Europe/London) — Claude Code (claude-sonnet-5-5), v1.85
+
+- **Brief:** Ten replies, quick pick and copy (Eve, pasted into the session; no written brief was in this file).
+- **Done:** REPLY_COUNT 10 (prompt asks for clearly different length/intent/register, warning, Settings label, docs). Replies window: numbered rows in the existing scrolling body, selection highlight, Up/Down, 1-9/0, Ctrl+C (French only, "Copied" status), Enter = Edit, Esc, click-to-select, hint line. Reply buttons green via `style_reply_button` (one named colour set, muted disabled state). `make_keyboard_activatable` gives Suggest replies / Suggest again Tab focus and Enter/Space. Shortcuts help extended. No main-window Ctrl+C binding added.
+- **Tests:** 1091 to 1110, all OK, nothing live. New `tests/test_v185_ten_replies.py`; v1.84 tests updated for ten.
+- **Checked by hand:** a real Tk replies window at 520x380 (its minimum) with ten rows: scrolls, selected row highlighted, generated key events 0, Up, 3, Ctrl+C, Enter, Esc all behaved (clipboard got the French only). Dark theme only.
+- **Not checked:** light theme visually; a full-app launch with a real Tab/Space press on the main button; live Claude returning ten replies (quality, 350-char breaches); frozen Plume.exe build (not rebuilt).
+- **Questions for Mark:** none blocking. Number labels are the same green as the buttons; say if you want them neutral.
+- **Files:** plume.py, tests/test_v185_ten_replies.py, tests/test_v184_capture_replies.py, README.md, CHANGELOG.md, ROADMAP.md, docs/SESSION_HANDOFF.md. Committed on main; not pushed or tagged.
+
+---
+
 ## 2026-12-15 (Europe/London) — Claude Code (claude-sonnet-5-5), v1.84
 
 - **Brief:** v1.84 Capture fixes and five ready-to-send replies, given in the session prompt (no written brief entry). Part A: frozen screen, Claude-only clean-up, README section, Settings label, header buttons. Part B: Suggest replies. Out of scope: coloured chat channels, the 20-message trial, packaging Tesseract. Privacy rule: no gamer tag, character names or real chat text anywhere; invented names only.
@@ -56,10 +68,3 @@ and Codex CLI. Update it at the end of every session.
 - **Not done:** SimpleQueue (M4) skipped: not small (many `after()` call sites). `bool(data.get("changes_made"))` still unfixed.
 - **Tests:** 847 to 862, all OK, no network. 6 s launch smoke OK (temp copy, temp config). Live: second launch exited rc 0 in 0.8 s with the first still running; `--allow-multiple` ran a third. Hotkey: production Plume not running; Plume held Ctrl+Shift+T (an outside RegisterHotKey got 1409, free again after exit). The keypress effect itself (quick translate firing) was not observed, so still pending. Second-launch window raise not visually checked with a hidden-to-tray window.
 - **Files:** plume.py, tests/test_translator_logic.py, CHANGELOG.md, ROADMAP.md, docs/SESSION_HANDOFF.md. Not pushed or tagged.
-
----
-
-## 2026-12-15 (Europe/London) — Codex, ESO chat feasibility
-
-- On main, confirmed Tesseract lists French and English. Wrote the local plan in notes/01-Acrive/plume_notes_033.txt, also linked under notes/01_Active. Git ignores notes. Only this handoff is tracked for this task.
-- Planning only. No application changes or live ESO or provider tests. Next proposed step is a timed trial on 20 real messages before building the five-reply view. Capture quality and speed remain unverified.

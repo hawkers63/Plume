@@ -436,7 +436,7 @@ Keyboard and mouse highlights:
 ## Chat capture (ESO)
 
 Capture chat reads a message from the Elder Scrolls Online chat window with
-Tesseract OCR, translates it French → English and, if you ask, suggests five
+Tesseract OCR, translates it French → English and, if you ask, suggests ten
 ready-to-send French replies. It is entirely manual: nothing watches the
 screen.
 
@@ -458,10 +458,13 @@ source.
 - **Same area**: grabs the remembered area straight away, from a fresh still.
 - **Raw OCR ▸** (after a capture): what Tesseract read, with any changed or
   dropped words highlighted.
-- **Suggest replies** (below the translation): five short French replies,
+- **Suggest replies** (below the translation, a green button that Tab and
+  Enter or Space also reach): ten short, clearly different French replies,
   each with its English meaning, a **Copy** button (French only) and an
   **Edit** button that puts the reply in the input box for the normal
-  English → French check. Pick a tone (friendly, brief, helpful, polite
+  English → French check. **Quick pick:** one reply is always selected; Up and
+  Down move, 1-9 and 0 (reply 10) jump, **Ctrl+C** copies the selected
+  French only, Enter edits, Esc closes. Pick a tone (friendly, brief, helpful, polite
   decline, humorous) to reshape them. Replies are held to ESO's chat limit
   of about 350 characters and trimmed to whole words, with a warning, if
   longer. A Settings option runs this automatically after every capture

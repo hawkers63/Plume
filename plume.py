@@ -116,7 +116,7 @@ except Exception:  # pragma: no cover
 # ===========================================================================
 
 APP_NAME = "Plume"
-APP_VERSION = "1.84"
+APP_VERSION = "1.85"
 APP_TITLE = "Plume \u2014 French \u2194 English conversation helper"
 # Ensure this release metadata aligns with COPYRIGHT and LICENSE.
 APP_COPYRIGHT = (
@@ -328,7 +328,22 @@ CLEANUP_SUMMARY_DECLINED = (
 # ESO's chat box takes at most about 350 characters a message (community
 # figure, not an official ZeniMax statement), so a French reply is held to it.
 ESO_CHAT_MAX_CHARS = 350
-REPLY_COUNT = 5
+REPLY_COUNT = 10
+# One green for the reply buttons (v1.85): (light, dark) pairs for CTk.
+# White text on the fills is >= 5:1 in both themes; the disabled pair is a
+# visibly muted green so "off" still reads as off.
+REPLY_GREEN = ("#2E7D32", "#2E8B3E")
+REPLY_GREEN_HOVER = ("#1B5E20", "#256F31")
+REPLY_GREEN_TEXT = "#FFFFFF"
+REPLY_GREEN_OFF = ("#B7CDB8", "#33463A")
+REPLY_GREEN_OFF_TEXT = ("#4A5A4B", "#9BAA9C")
+REPLY_SELECTED_FILL = ("#DCEEDD", "#1F3D27")
+# Keys the Suggested replies window answers to (v1.85).
+REPLY_WINDOW_KEYS = (
+    "<Up>", "<Down>", "<Key-1>", "<Key-2>", "<Key-3>", "<Key-4>", "<Key-5>",
+    "<Key-6>", "<Key-7>", "<Key-8>", "<Key-9>", "<Key-0>", "<Control-c>",
+    "<Control-C>", "<Return>", "<KP_Enter>", "<Escape>",
+)
 REPLY_TONES = ("Friendly", "Brief", "Helpful", "Polite decline", "Humorous")
 DEFAULT_REPLY_TONE = REPLY_TONES[0]
 REPLY_TONE_GUIDES = {
@@ -937,6 +952,11 @@ KEYBOARD_SHORTCUTS = (
     ("F1 or Ctrl+/", "This list"),
     ("Ctrl+Shift+P", "Restore Plume from the tray (opt-in, system-wide)"),
     ("Ctrl+Shift+O", "Capture chat (opt-in; chord set in Settings)"),
+    ("Replies window: Up / Down", "Move the selected reply"),
+    ("Replies window: 1-9, 0", "Select reply 1-9, or 10"),
+    ("Replies window: Ctrl+C", "Copy the selected reply (French only)"),
+    ("Replies window: Enter", "Edit: put the selected reply in the input box"),
+    ("Replies window: Esc", "Close the replies window"),
 )
 
 
@@ -4249,12 +4269,46 @@ _REPLY_SCHEMA = (
 )
 
 
+def style_reply_button(button, enabled=True):
+    """Apply the reply-green look (or its muted disabled twin) to *button*."""
+    button.configure(
+        state="normal" if enabled else "disabled",
+        fg_color=REPLY_GREEN if enabled else REPLY_GREEN_OFF,
+        hover_color=REPLY_GREEN_HOVER if enabled else REPLY_GREEN_OFF,
+        text_color=REPLY_GREEN_TEXT,
+        text_color_disabled=REPLY_GREEN_OFF_TEXT)
+
+
+def make_keyboard_activatable(button):
+    """Let a CTkButton take Tab focus and fire on Enter or Space.
+
+    CTkButton is a canvas that Tk's focus traversal skips; this opts it in
+    and draws a ring while focused. A disabled button ignores the keys.
+    """
+    canvas = getattr(button, "_canvas", None)
+    if canvas is None:  # pragma: no cover - defensive
+        return
+
+    def fire(_event=None):
+        if str(button.cget("state")) != "disabled":
+            button.invoke()
+        return "break"
+
+    canvas.configure(takefocus=1)
+    for seq in ("<Return>", "<KP_Enter>", "<space>"):
+        canvas.bind(seq, fire)
+    canvas.bind("<FocusIn>", lambda _e: button.configure(
+        border_width=2, border_color=("#000000", "#FFFFFF")), add="+")
+    canvas.bind("<FocusOut>", lambda _e: button.configure(
+        border_width=0), add="+")
+
+
 def coerce_reply_tone(value) -> str:
     return value if value in REPLY_TONES else DEFAULT_REPLY_TONE
 
 
 def build_reply_prompt(config_snapshot, tone=DEFAULT_REPLY_TONE) -> str:
-    """System prompt for five short replies to a captured French chat line.
+    """System prompt for ten short replies to a captured French chat line.
 
     Reuses the user's saved tones, writing profile, French formality and
     variant, so the replies sound like their own translations do.
@@ -4266,10 +4320,11 @@ def build_reply_prompt(config_snapshot, tone=DEFAULT_REPLY_TONE) -> str:
         "You suggest replies to a message from an online game's chat (The "
         "Elder Scrolls Online). The message is French chat; the user "
         "reads English and wants to answer in natural French.\n"
-        "Write exactly {n} different replies in French, each one short "
+        "Write exactly {n} clearly different replies in French, each one short "
         "enough to type into game chat: at most {limit} characters, on one "
         "line, in the way players really write (no formal letter style). "
-        "The {n} must differ in what they say, not just in wording.\n"
+        "The {n} must differ in what they say, not just in wording: vary the "
+        "length, the intent and the register, all within the chosen tone.\n"
         "For this set the tone is: {tone} ({guide}).\n"
         "French formality: {form}. French variant: {var}.\n"
         "After each French reply give its English meaning, so the user can "
@@ -4337,7 +4392,7 @@ def parse_reply_result(raw, source_text="") -> dict:
 
     Returns {"replies": [{"french", "english", "trimmed"}...], "warnings":
     [...]}. Replies are one line; empty, duplicate and label-carrying ones
-    are dropped; extras beyond five are ignored; an over-long French reply
+    are dropped; extras beyond ten are ignored; an over-long French reply
     is cut back to whole words (flagged). Raises TranslationValidationError
     when nothing usable remains. Never echoes the text in errors.
     """
@@ -4397,7 +4452,7 @@ def reply_clipboard_text(reply) -> str:
 
 def suggest_replies(config_snapshot, french_text, english_text="",
                     tone=DEFAULT_REPLY_TONE) -> dict:
-    """Ask Claude for five replies. Always Claude (no Ollama, no fallback);
+    """Ask Claude for ten replies. Always Claude (no Ollama, no fallback);
     BackendError with REPLY_NO_KEY_MESSAGE when no key is set."""
     pinned = claude_only_snapshot(config_snapshot)
     if not claude_key_available(pinned):
@@ -5993,7 +6048,7 @@ if GUI_AVAILABLE:
             )
             ctk.CTkCheckBox(
                 body,
-                text="Suggest five replies automatically after a capture\n"
+                text="Suggest ten replies automatically after a capture\n"
                      "(uses Claude, even when Ollama is selected)",
                 variable=self.capture_auto_replies_var,
             ).grid(row=row, column=0, sticky="w", **pad)
@@ -7673,7 +7728,7 @@ if GUI_AVAILABLE:
 
 
     class RepliesDialog(ctk.CTkToplevel):
-        """Five ready-to-send French replies to a captured message (v1.84).
+        """Ten ready-to-send French replies to a captured message (v1.84).
 
         One reply per row: the French, its English meaning, its length
         against ESO's chat limit, Copy (French only) and Edit (drops the
@@ -7706,8 +7761,9 @@ if GUI_AVAILABLE:
                 width=150, command=lambda _v: self.suggest())
             self.tone_menu.grid(row=0, column=1)
             self.again_btn = ctk.CTkButton(
-                top, text="Suggest again", width=110, fg_color="gray30",
-                command=self.suggest)
+                top, text="Suggest again", width=110, command=self.suggest)
+            style_reply_button(self.again_btn, True)
+            make_keyboard_activatable(self.again_btn)
             self.again_btn.grid(row=0, column=2, padx=(8, 0))
             self.status = ctk.CTkLabel(
                 self, text="", anchor="w", justify="left", wraplength=600,
@@ -7716,11 +7772,75 @@ if GUI_AVAILABLE:
             self.body = ctk.CTkScrollableFrame(self)
             self.body.grid(row=2, column=0, sticky="nsew", padx=12, pady=(4, 8))
             self.body.grid_columnconfigure(0, weight=1)
+            ctk.CTkLabel(
+                self, text_color="gray60", anchor="w",
+                text="Up/Down or 1-9, 0 select \u00b7 Ctrl+C copy French \u00b7 "
+                     "Enter edit \u00b7 Esc close",
+            ).grid(row=3, column=0, sticky="w", padx=14)
             ctk.CTkButton(
                 self, text="Close", width=80, command=self.destroy,
-            ).grid(row=3, column=0, pady=(0, 12))
-            self.bind("<Escape>", lambda _e: self.destroy())
+            ).grid(row=4, column=0, pady=(2, 12))
+            self._cards = []
+            self._selected = 0
+            self._bind_keys()
             self.after_idle(self._present)
+
+        def _bind_keys(self):
+            """Quick-pick keys (v1.85); each returns "break" so a focused
+            widget does not also act on them."""
+            handlers = {"<Up>": lambda: self._move(-1),
+                        "<Down>": lambda: self._move(1),
+                        "<Control-c>": self._copy_selected,
+                        "<Control-C>": self._copy_selected,
+                        "<Return>": self._edit_selected,
+                        "<KP_Enter>": self._edit_selected,
+                        "<Escape>": self.destroy}
+            for digit in range(10):
+                handlers["<Key-{}>".format(digit)] = (
+                    lambda d=digit: self._select((d - 1) % 10))
+            for seq in REPLY_WINDOW_KEYS:
+                self.bind(seq, lambda _e, h=handlers[seq]: (h(), "break")[1])
+
+        def _move(self, step):
+            self._select(self._selected + step)
+
+        def _select(self, index):
+            """Highlight reply *index* (ignored past the ends or when empty)."""
+            if not 0 <= index < len(self._cards):
+                return
+            self._selected = index
+            for i, (card, fill) in enumerate(self._cards):
+                if i == index:
+                    card.configure(fg_color=REPLY_SELECTED_FILL,
+                                   border_width=2, border_color=REPLY_GREEN)
+                else:
+                    card.configure(fg_color=fill, border_width=0)
+            self._scroll_to(self._cards[index][0])
+
+        def _scroll_to(self, card):
+            try:
+                self.update_idletasks()
+                canvas = self.body._parent_canvas
+                total = self.body.winfo_height() or 1
+                inner = max(canvas.bbox("all")[3], 1)
+                view = canvas.winfo_height()
+                top = card.winfo_y()
+                bottom = top + card.winfo_height() + 8
+                first = canvas.canvasy(0)
+                if top < first:
+                    canvas.yview_moveto(max(top - 4, 0) / inner)
+                elif bottom > first + view:
+                    canvas.yview_moveto((bottom - view) / inner)
+            except (tk.TclError, AttributeError, TypeError):  # pragma: no cover
+                pass
+
+        def _copy_selected(self):
+            if 0 <= self._selected < len(self._replies):
+                self._copy(self._replies[self._selected])
+
+        def _edit_selected(self):
+            if 0 <= self._selected < len(self._replies):
+                self._edit(self._replies[self._selected])
 
         def _present(self):
             try:
@@ -7735,6 +7855,7 @@ if GUI_AVAILABLE:
             super().destroy()
 
         def _clear_rows(self):
+            self._cards = []
             for child in self.body.winfo_children():
                 child.destroy()
 
@@ -7762,7 +7883,7 @@ if GUI_AVAILABLE:
             snapshot["_cancel_event"] = app._new_http_cancel()
             self._clear_rows()
             self.tone_menu.configure(state="disabled")
-            self.again_btn.configure(state="disabled")
+            style_reply_button(self.again_btn, False)
             self.status.configure(text="Asking Claude for {} replies\u2026".format(
                 REPLY_COUNT))
             french, english = self._french, self._english
@@ -7789,7 +7910,7 @@ if GUI_AVAILABLE:
             self._clear_rows()
             self.status.configure(text=text)
             self.tone_menu.configure(state="normal")
-            self.again_btn.configure(state="normal")
+            style_reply_button(self.again_btn, True)
 
         def _delivered(self, rid, payload):
             if rid != self._rid:
@@ -7799,43 +7920,59 @@ if GUI_AVAILABLE:
                 self._show_message(data)
                 return
             self.tone_menu.configure(state="normal")
-            self.again_btn.configure(state="normal")
+            style_reply_button(self.again_btn, True)
             self._replies = data["replies"]
             self.status.configure(text=" ".join(data["warnings"]))
             self._clear_rows()
             for index, reply in enumerate(self._replies):
                 self._build_row(index, reply)
+            self._selected = 0
+            self._select(0)
+            self.focus_set()
 
         def _build_row(self, index, reply):
             card = ctk.CTkFrame(self.body)
             card.grid(row=index, column=0, sticky="ew", pady=4)
-            card.grid_columnconfigure(0, weight=1)
-            ctk.CTkLabel(
-                card, text=reply["french"], anchor="w", justify="left",
-                wraplength=430, font=ctk.CTkFont(size=15, weight="bold"),
-            ).grid(row=0, column=0, sticky="w", padx=10, pady=(8, 0))
-            ctk.CTkLabel(
-                card, text=reply["english"], anchor="w", justify="left",
-                wraplength=430, text_color="gray70",
-            ).grid(row=1, column=0, sticky="w", padx=10)
-            ctk.CTkLabel(
-                card, anchor="w", text_color="gray60",
-                text="{}/{} characters{}".format(
-                    len(reply["french"]), ESO_CHAT_MAX_CHARS,
-                    " \u00b7 shortened" if reply["trimmed"] else ""),
-            ).grid(row=2, column=0, sticky="w", padx=10, pady=(0, 8))
+            card.grid_columnconfigure(1, weight=1)
+            self._cards.append((card, card.cget("fg_color")))
+            pick = lambda _e, i=index: self._select(i)
+            labels = [
+                ctk.CTkLabel(
+                    card, text=str(index + 1), width=26,
+                    font=ctk.CTkFont(size=15, weight="bold"),
+                    text_color=REPLY_GREEN),
+                ctk.CTkLabel(
+                    card, text=reply["french"], anchor="w", justify="left",
+                    wraplength=380, font=ctk.CTkFont(size=15, weight="bold")),
+                ctk.CTkLabel(
+                    card, text=reply["english"], anchor="w", justify="left",
+                    wraplength=380, text_color="gray70"),
+                ctk.CTkLabel(
+                    card, anchor="w", text_color="gray60",
+                    text="{}/{} characters{}".format(
+                        len(reply["french"]), ESO_CHAT_MAX_CHARS,
+                        " \u00b7 shortened" if reply["trimmed"] else "")),
+            ]
+            labels[0].grid(row=0, column=0, rowspan=3, padx=(8, 0))
+            labels[1].grid(row=0, column=1, sticky="w", padx=6, pady=(8, 0))
+            labels[2].grid(row=1, column=1, sticky="w", padx=6)
+            labels[3].grid(row=2, column=1, sticky="w", padx=6, pady=(0, 8))
+            for widget in [card] + labels:
+                widget.bind("<Button-1>", pick, add="+")
             ctk.CTkButton(
                 card, text="Copy", width=64,
-                command=lambda r=reply: self._copy(r),
-            ).grid(row=0, column=1, rowspan=3, padx=(6, 4))
+                command=lambda r=reply, i=index: (
+                    self._select(i), self._copy(r)),
+            ).grid(row=0, column=2, rowspan=3, padx=(6, 4))
             ctk.CTkButton(
                 card, text="Edit", width=56, fg_color="gray30",
-                command=lambda r=reply: self._edit(r),
-            ).grid(row=0, column=2, rowspan=3, padx=(0, 10))
+                command=lambda r=reply, i=index: (
+                    self._select(i), self._edit(r)),
+            ).grid(row=0, column=3, rowspan=3, padx=(0, 10))
 
         def _copy(self, reply):
             self._app._copy(reply_clipboard_text(reply))
-            self.status.configure(text="Copied the French reply.")
+            self.status.configure(text="Copied (French only).")
 
         def _edit(self, reply):
             self._app._edit_reply(reply_clipboard_text(reply))
@@ -8679,12 +8816,13 @@ if GUI_AVAILABLE:
                 state="disabled",
             )
             self.copy_all_btn.grid(row=0, column=2, padx=(6, 0))
-            # v1.84: five ready-to-send French replies to a captured message.
+            # v1.84/v1.85: ten ready-to-send French replies to a captured message.
             self.suggest_replies_btn = ctk.CTkButton(
                 alts_header, text="Suggest replies", width=110,
-                fg_color="gray30", command=self._open_replies,
-                state="disabled",
+                command=self._open_replies, state="disabled",
             )
+            style_reply_button(self.suggest_replies_btn, False)
+            make_keyboard_activatable(self.suggest_replies_btn)
             self.suggest_replies_btn.grid(row=0, column=3, padx=(6, 0))
 
             # Add-from-result (v1.47, notes_022 2.B): a shortcut from a
@@ -10685,8 +10823,7 @@ if GUI_AVAILABLE:
 
         def _refresh_suggest_button(self):
             ready = self._capture_used is not None and bool(self._current_main)
-            self.suggest_replies_btn.configure(
-                state="normal" if ready else "disabled")
+            style_reply_button(self.suggest_replies_btn, ready)
 
         def _open_replies(self, auto=False):
             """Open (or refresh) the replies window for the last capture."""
@@ -10763,7 +10900,7 @@ if GUI_AVAILABLE:
                     dialog.destroy()
                 except tk.TclError:  # pragma: no cover - already gone
                     pass
-            self.suggest_replies_btn.configure(state="disabled")
+            style_reply_button(self.suggest_replies_btn, False)
             self.capture_panel.grid_remove()
             self.capture_panel_btn.grid_remove()
             box = self.capture_raw_text
@@ -10915,7 +11052,7 @@ if GUI_AVAILABLE:
             self.copy_five_html_btn.configure(state="disabled")
             self.export_diff_btn.configure(state="disabled")
             self.copy_all_btn.configure(state="disabled")
-            self.suggest_replies_btn.configure(state="disabled")
+            style_reply_button(self.suggest_replies_btn, False)
             self.add_glossary_btn.configure(state="disabled")
             self.keep_as_is_btn.configure(state="disabled")
             self._reset_favourite_button(enabled=False)

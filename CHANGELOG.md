@@ -12,6 +12,13 @@ This file was started on 22 November 2026 from the git commit subjects on
 
 ## [Unreleased]
 
+## [1.85] - 2026-12-15
+
+- **Suggest replies now offers ten** replies (was five), asked for as clearly different in length, intent and register within the chosen tone. The window lists them in its scrolling body, numbered, each with the French, its English meaning, the character count, Copy and Edit; the Settings label now says "ten". The separate five-alternatives translation and Copy five are unchanged.
+- **Green reply buttons**: Suggest replies (main window) and Suggest again (replies window) use one named green (`REPLY_GREEN` and friends), with a muted green when disabled and a hover shade, readable in light and dark.
+- **Keyboard quick pick** in the replies window: one reply is always selected (the first by default); Up/Down move, 1-9 and 0 (reply 10) jump, Ctrl+C copies the selected French only (status shows "Copied"), Enter does Edit, Esc closes. Clicking a row selects it. Main-window Ctrl+C is untouched. The Suggest replies and Suggest again buttons now take Tab focus and fire on Enter or Space. Shortcuts help (F1 / Ctrl+/) lists the new keys.
+- Tests: 1091 to 1110 (`tests/test_v185_ten_replies.py`; v1.84 tests updated for ten).
+
 ## [1.84] - 2026-12-15
 
 - Capture chat now **freezes the screen**: the whole display is grabbed once when a capture starts and shown, darkened, under the selection overlay, so chat cannot scroll or fade while you drag. The selection is cropped from that still (no second grab). Same area takes its own fresh still. Enter, Esc, right-click and the two-minute timeout are unchanged; without Pillow's `ImageTk` the overlay falls back to the v1.83 translucent sheet. The still lives in memory only and is dropped when the capture ends.
