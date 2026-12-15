@@ -6408,5 +6408,50 @@ class TestRetryResilienceV174(unittest.TestCase):
         self.assertIn("_rid=rid", src)
 
 
+class TestEndReplyThreadV175(unittest.TestCase):
+    """v1.75 (notes_031 F1): End thread, Ctrl+Shift+R, Reopen and reply."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.src = open(os.path.join(os.path.dirname(plume.__file__), "plume.py"),
+                       encoding="utf-8").read()
+        cls.tree = ast.parse(cls.src)
+
+    def _func(self, name):
+        found = [n for n in ast.walk(self.tree)
+                 if isinstance(n, ast.FunctionDef) and n.name == name]
+        self.assertEqual(len(found), 1, name)
+        return found[0]
+
+    def test_status_constant(self):
+        self.assertEqual(plume.REPLY_THREAD_ENDED_STATUS, "Reply thread ended.")
+
+    def test_end_thread_clears_only_the_pair(self):
+        body = ast.get_source_segment(self.src, self._func("_end_reply_thread"))
+        self.assertIn("self._previous_exchange = None", body)
+        self.assertIn("REPLY_THREAD_ENDED_STATUS", body)
+        for forbidden in ("_clear(", "_clear_results", "input_box", "situation_entry"):
+            self.assertNotIn(forbidden, body)
+
+    def test_end_thread_button_follows_the_thread_label(self):
+        body = ast.get_source_segment(self.src, self._func("_refresh_thread_label"))
+        self.assertIn("self.end_thread_btn.grid()", body)
+        self.assertIn("self.end_thread_btn.grid_remove()", body)
+
+    def test_shortcut_bound_and_gated_on_the_button(self):
+        self.assertIn('self.bind("<Control-Shift-r>", self._reply_shortcut)', self.src)
+        self.assertIn('self.bind("<Control-Shift-R>", self._reply_shortcut)', self.src)
+        self.assertIn('"<Control-Shift-Return>", self._correct_shortcut', self.src)  # untouched
+        body = ast.get_source_segment(self.src, self._func("_reply_shortcut"))
+        self.assertIn('"normal"', body)
+        self.assertIn('return "break"', body)
+
+    def test_history_reply_reuses_reopen_and_reply_turn(self):
+        body = ast.get_source_segment(self.src, self._func("_reopen_and_reply"))
+        self.assertIn("_reopen_history_entry(entry)", body)
+        self.assertIn("self._reply()", body)
+        self.assertNotIn("situation_entry", body)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

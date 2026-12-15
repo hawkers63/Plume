@@ -402,8 +402,10 @@ Keyboard and mouse highlights:
   it describes the scene, not the last message. Reply also remembers
   that turn as background context ("Thread on") so a short incoming
   reply like "Oui, vers 19h" resolves against what was just discussed —
-  one pair, in memory only, never persisted, ended by Clear or "Use as
-  input", and never able to override what the new source text says.
+  one pair, in memory only, never persisted, ended by Clear or the **End thread** button
+  (Use as input leaves it alone), and never able to override what the new
+  source text says. **Ctrl+Shift+R** presses Reply; History has
+  **Reopen and reply**.
 - After translating an incoming French message, the same button becomes
   **"Reply to this"**: it does not copy the English onto the clipboard
   (you are not sending English), pins direction to English → French even

@@ -165,6 +165,8 @@ def reply_should_keep_draft(input_text, result_source) -> bool:
 # thread caption. Shorter than the 240-character prompt cap: this is a
 # reminder, not a second copy of the turn.
 REPLY_CAPTION_PREFIX = "In reply to: "
+# Status line after the End thread button (v1.75, notes_031 F1).
+REPLY_THREAD_ENDED_STATUS = "Reply thread ended."
 REPLY_CAPTION_SOURCE_LIMIT = 80
 
 
@@ -5108,9 +5110,13 @@ if GUI_AVAILABLE:
                 command=lambda e=entry: self._reopen(e),
             ).grid(row=2, column=0, pady=(0, 4))
             ctk.CTkButton(
+                buttons, text="Reopen and reply", width=120,
+                command=lambda e=entry: self._reply_to_entry(e),
+            ).grid(row=3, column=0, pady=(0, 4))
+            ctk.CTkButton(
                 buttons, text="Delete", width=120, fg_color="gray30",
                 command=lambda eid=entry_id: self._delete_entry(eid),
-            ).grid(row=3, column=0)
+            ).grid(row=4, column=0)
 
         def _copy(self, text):
             if not text:
@@ -5141,6 +5147,11 @@ if GUI_AVAILABLE:
 
         def _reopen(self, entry):
             self.master._reopen_history_entry(entry)
+            self.destroy()
+
+        def _reply_to_entry(self, entry):
+            """Reopen *entry* and start the reply turn in one click (v1.75)."""
+            self.master._reopen_and_reply(entry)
             self.destroy()
 
         def _clear_history(self):
@@ -6570,6 +6581,13 @@ if GUI_AVAILABLE:
             )
             self.thread_label.grid(row=0, column=1, sticky="e", padx=(12, 0))
             self.thread_label.grid_remove()
+            # v1.75: end only the thread; Clear also wipes the work.
+            self.end_thread_btn = ctk.CTkButton(
+                thread_row, text="End thread", width=84, height=24,
+                command=self._end_reply_thread, fg_color="gray30",
+            )
+            self.end_thread_btn.grid(row=0, column=2, sticky="e", padx=(8, 0))
+            self.end_thread_btn.grid_remove()
             # v1.73 (notes_030 2.1): which French message the empty box is
             # answering. Its own label, not thread_caption_label, because
             # _refresh_reply_label rewrites that text on every new result.
@@ -6934,6 +6952,9 @@ if GUI_AVAILABLE:
             # works regardless of which widget currently has focus.
             self.bind("<Control-Shift-t>", self._quick_translate_shortcut)
             self.bind("<Control-Shift-T>", self._quick_translate_shortcut)
+            # Reply (v1.75): same window-level binding style.
+            self.bind("<Control-Shift-r>", self._reply_shortcut)
+            self.bind("<Control-Shift-R>", self._reply_shortcut)
 
         def _quick_translate_shortcut(self, event):
             self._quick_translate_from_clipboard()
@@ -7643,6 +7664,31 @@ if GUI_AVAILABLE:
             # reply draft the user is about to type.
             self._clear_quick_followup()
 
+        def _reopen_and_reply(self, entry):
+            """Reopen a history entry, then take the reply turn on it (v1.75).
+
+            The pair comes from the entry just reopened, so the thread is
+            that exchange; Situation is untouched by the reply turn.
+            """
+            self._reopen_history_entry(entry)
+            if self._current_main:
+                self._reply()
+
+        def _reply_shortcut(self, event=None):
+            """Ctrl+Shift+R: Reply, when the button would be usable (v1.75)."""
+            if str(self.reply_btn.cget("state")) == "normal":
+                self._reply()
+            return "break"
+
+        def _end_reply_thread(self):
+            """End the remembered pair without clearing anything else (v1.75)."""
+            if self._previous_exchange is None and not self._reply_context_armed:
+                return
+            self._previous_exchange = None
+            self._reply_context_armed = False
+            self._refresh_thread_label()
+            self._refresh_status(state=REPLY_THREAD_ENDED_STATUS)
+
         def _reply(self):
             """Reply, or reply to incoming French, without wiping a draft."""
             self._apply_reply_turn(
@@ -7675,8 +7721,10 @@ if GUI_AVAILABLE:
             """
             if self._previous_exchange:
                 self.thread_label.grid()
+                self.end_thread_btn.grid()
             else:
                 self.thread_label.grid_remove()
+                self.end_thread_btn.grid_remove()
             caption = ""
             if self._reply_context_armed and self._previous_exchange:
                 caption = reply_context_caption(

@@ -12,6 +12,10 @@ This file was started on 22 November 2026 from the git commit subjects on
 
 ## [Unreleased]
 
+## [1.75] - 2026-12-14
+
+- End thread button, Ctrl+Shift+R for Reply, and Reopen and reply in History. README now says Use as input leaves the thread alone.
+
 ## [1.74] - 2026-12-14
 
 - Retries say what is happening (reason and wait), over-budget Retry-After no longer announces a retry, stale retry lines are dropped, Ollama connection refused fails at once, ElevenLabs audio is capped at 10 MiB.

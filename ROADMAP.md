@@ -11,7 +11,7 @@ protection; changes reviewed and pushed manually per `AGENTS.md` (no auto-push).
 
 ---
 
-**Current shipped version:** `v1.74` (Retries say what is happening). `v1.75`–`v1.79` are queued below (from notes_031, audited against `plume.py` v1.73).
+**Current shipped version:** `v1.75` (End a reply thread in one click). `v1.76`–`v1.79` are queued below (from notes_031, audited against `plume.py` v1.73).
 
 > **Archive:** Full release specs (`v1.1` through `v1.73`) and sequencing notes live verbatim in [`ROADMAP_ARCHIVE.md`](ROADMAP_ARCHIVE.md).
 
@@ -36,7 +36,7 @@ not drop-ins; each release below lists the corrections they need.
   above `max_retry_wait` raises without calling `on_retry`. `status_owns_progress`
   already covers "Retrying". Tests: `TestAnkiTaggedExportAndRetryResilience`
   retry cases only.
-- **v1.75 — End a reply thread in one click.** F1. `End thread` button
+- **v1.75 — End a reply thread in one click.** *Built.* F1. `End thread` button
   (`REPLY_THREAD_ENDED_STATUS`), `Ctrl+Shift+R` (no clash found with
   `Ctrl+Shift+Enter`/`T`/`Z`), `Reply to this` in `HistoryDialog`. Situation stays
   untouched. Settle README wording ("Clear" only) in this release.
