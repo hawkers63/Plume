@@ -12,12 +12,18 @@ This file was started on 22 November 2026 from the git commit subjects on
 
 ## [Unreleased]
 
+## [1.81] - 2026-12-15
+
+- ElevenLabs speech and the Claude/Ollama backends now share one retry policy and one backoff waiter. `x-should-retry: false` stops at once; `true` allows a retry of an unlisted 5xx; a 4xx other than 408/429 is never retried; `Retry-After` is honoured (a wait over the 30 s budget is refused, not shortened); backoff is bounded with jitter; Stop wakes a backoff wait. 408 is now retried. Speech retry progress reaches the status bar and is announced only for a retry that will happen.
+- One Plume per configuration file: a second launch asks the running window to show itself and exits, so two instances can no longer overwrite each other's config or history. Opt out with `--allow-multiple` or `PLUME_ALLOW_MULTIPLE=1`. Windows named mutex; never blocks a start if unavailable.
+- Tests: 847 to 862.
+
 ## [1.80] - 2026-12-15
 
 - Bug-hunt fixes from the v1.79 audit (notes_032). Critical: consent and history storage load as on only from a genuine JSON `true` (anything else leaves them off and the file counts as damaged); model prose and configured model names no longer reach advisories or the status line (fixed messages and category notes instead); starred history rows survive missing alternatives, and every automatic save, Favourite and History change reads the file strictly, refuses ambiguous files and offers a backed-up repair.
 - Moderate: results for work that changed while a request was running (text, Situation, direction, or an edit and its undo) are dropped, success or failure; Stop and edits cancel pending speech; no overwritten or leaked temporary audio file, and failed playback is reported; dialog callbacks survive window shutdown, and Detect keeps a model you edited; protected-item markers are reserved, restored outer-first and checked per output; one shared atomic JSON writer (unique temp file, fsync, no NaN) with write failures kept apart from damage; a null in a history entry no longer breaks reopening.
 - Minor: model replies, config and history files share one strict JSON decoder (no NaN, Infinity or repeated fields; deep nesting is handled). "Copy main translation" is no longer clipped at 1000x600 because Speak, Stop and Use as input are sized to their labels.
-- Known limitation: two Plume instances can still lose each other's update (no inter-process lock); each write is atomic and uses its own temporary file.
+- Known limitation: two Plume instances can still lose each other's update (no inter-process lock); each write is atomic and uses its own temporary file. Closed in 1.81.
 
 ## [1.79] - 2026-12-15
 

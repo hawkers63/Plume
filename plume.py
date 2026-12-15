@@ -108,7 +108,7 @@ except Exception:  # pragma: no cover
 # ===========================================================================
 
 APP_NAME = "Plume"
-APP_VERSION = "1.80"
+APP_VERSION = "1.81"
 APP_TITLE = "Plume \u2014 French \u2194 English conversation helper"
 # Ensure this release metadata aligns with COPYRIGHT and LICENSE.
 APP_COPYRIGHT = (
@@ -1389,6 +1389,93 @@ def write_json_atomic(path: str, data) -> None:
         if temporary:
             with contextlib.suppress(OSError):
                 os.remove(temporary)
+
+
+class SingleInstance:
+    """Windows named-mutex guard: one Plume per configuration file (v1.81).
+
+    Two instances sharing one config/history file can silently overwrite
+    each other's updates (notes_032 M6). The first instance holds a named
+    mutex and a named auto-reset event; a second launch fails to take the
+    mutex, signals the event and exits, and the first instance's existing
+    Tk-thread poll then shows its window. Keyed on the config path, so
+    instances using different config files stay independent. Fails open:
+    off Windows, or if the API is unavailable, it never blocks a start.
+    """
+
+    ERROR_ALREADY_EXISTS = 183
+
+    def __init__(self, key: str):
+        digest = hashlib.sha1(
+            os.path.normcase(os.path.abspath(key)).encode("utf-8")).hexdigest()[:16]
+        self.mutex_name = "Local\\Plume-instance-" + digest
+        self.event_name = "Local\\Plume-show-" + digest
+        self._mutex = None
+        self._event = None
+        self.owner = True
+
+    def acquire(self) -> bool:
+        """True if this process may run; False if another instance holds it."""
+        if sys.platform != "win32":
+            return True
+        try:
+            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel.CreateMutexW.restype = ctypes.c_void_p
+            kernel.CreateEventW.restype = ctypes.c_void_p
+            self._mutex = kernel.CreateMutexW(None, False, self.mutex_name)
+            exists = ctypes.get_last_error() == self.ERROR_ALREADY_EXISTS
+            if not self._mutex:
+                return True
+            if exists:
+                self.owner = False
+                return False
+            self._event = kernel.CreateEventW(None, False, False, self.event_name)
+            return True
+        except Exception:
+            return True
+
+    def signal_existing(self) -> None:
+        """Ask the running instance to show itself (second-launch path)."""
+        if sys.platform != "win32":
+            return
+        try:
+            kernel = ctypes.windll.kernel32
+            kernel.OpenEventW.restype = ctypes.c_void_p
+            handle = kernel.OpenEventW(0x0002, False, self.event_name)  # EVENT_MODIFY_STATE
+            if handle:
+                kernel.SetEvent(ctypes.c_void_p(handle))
+                kernel.CloseHandle(ctypes.c_void_p(handle))
+        except Exception:
+            pass
+
+    def show_requested(self) -> bool:
+        """True (once) if another launch asked us to show; non-blocking."""
+        if self._event is None or sys.platform != "win32":
+            return False
+        try:
+            return ctypes.windll.kernel32.WaitForSingleObject(
+                ctypes.c_void_p(self._event), 0) == 0
+        except Exception:
+            return False
+
+    def release(self) -> None:
+        if sys.platform != "win32":
+            return
+        for handle in (self._event, self._mutex):
+            if handle:
+                with contextlib.suppress(Exception):
+                    ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(handle))
+        self._event = self._mutex = None
+
+
+def _single_instance_wanted(argv=None, environ=None) -> bool:
+    """False when the user opted out (--allow-multiple / PLUME_ALLOW_MULTIPLE)."""
+    argv = sys.argv if argv is None else argv
+    environ = os.environ if environ is None else environ
+    if "--allow-multiple" in argv:
+        return False
+    return str(environ.get("PLUME_ALLOW_MULTIPLE", "")).strip().lower() not in (
+        "1", "true", "yes")
 
 
 def _coerce_choice(value, allowed, default):
@@ -3853,6 +3940,69 @@ def _server_forbids_retry(headers) -> bool:
         return False
 
 
+def _http_retry_allowed(code, headers, retryable_codes) -> bool:
+    """Decide whether an HTTP error response may be retried (v1.81).
+
+    One policy for every backend. "x-should-retry: false" always stops.
+    A 4xx other than 408/429 is never retried, whatever the header says.
+    "x-should-retry: true" otherwise allows a retry (so an unlisted 5xx
+    such as 500 is retried when the server asks); without a header the
+    status must be in *retryable_codes* (or be 408 Request Timeout).
+    """
+    try:
+        hint = str(headers.get("x-should-retry") or "").strip().lower()
+    except Exception:
+        hint = ""
+    if hint == "false":
+        return False
+    if 400 <= code < 500 and code not in (408, 429):
+        return False
+    if hint == "true":
+        return True
+    return code in retryable_codes or code == 408
+
+
+def _make_retry_waiter(service_name, attempts, max_retry_wait, cancel_event=None,
+                       on_retry=None, on_retry_detail=None):
+    """Return wait_or_give_up(attempt, retry_after=None, reason="network").
+
+    Shared by _http_post_json and call_elevenlabs_tts (v1.81). It sleeps
+    for the bounded, jittered backoff (or a Retry-After minimum) on
+    cancel_event.wait so Stop wakes it at once, raises BackendError if
+    cancelled or if the delay would exceed the *max_retry_wait* budget,
+    and calls the progress callbacks only once the wait is known to fit.
+    """
+    waited = 0.0
+
+    def wait_or_give_up(attempt, retry_after=None, reason="network"):
+        nonlocal waited
+        if cancel_event is not None and cancel_event.is_set():
+            raise BackendError("The request was cancelled.")
+        delay = _backoff_delay(attempt, retry_after)
+        if delay > max_retry_wait - waited:
+            raise BackendError(
+                "{} needs a longer pause than this app allows. Please retry "
+                "later.".format(service_name)
+            )
+        if on_retry is not None:
+            try:
+                on_retry(attempt + 2, attempts)
+            except Exception:
+                pass
+        if on_retry_detail is not None:
+            try:
+                on_retry_detail(attempt + 2, attempts, reason, delay)
+            except Exception:
+                pass
+        if cancel_event is None:
+            time.sleep(delay)
+        elif cancel_event.wait(delay):
+            raise BackendError("The request was cancelled.")
+        waited += delay
+
+    return wait_or_give_up
+
+
 def _http_post_json(url, payload, headers, timeout, service_name="backend",
                      max_attempts=HTTP_MAX_ATTEMPTS, retryable_codes=None,
                      max_retry_wait=30.0, cancel_event=None, on_retry=None,
@@ -3905,37 +4055,14 @@ def _http_post_json(url, payload, headers, timeout, service_name="backend",
     data = json.dumps(payload).encode("utf-8")
     last_network_message = None
     attempts = max(1, int(max_attempts or 1))
-    waited = 0.0
 
     def cancelled() -> bool:
         return cancel_event is not None and cancel_event.is_set()
 
-    def wait_or_give_up(attempt, retry_after=None, reason="network"):
-        """Sleep for the next backoff delay, or raise if it blows the budget."""
-        nonlocal waited
-        if cancelled():
-            raise BackendError("The request was cancelled.")
-        delay = _backoff_delay(attempt, retry_after)
-        if delay > max_retry_wait - waited:
-            raise BackendError(
-                "{} needs a longer pause than this app allows. Please retry "
-                "later.".format(service_name)
-            )
-        if on_retry is not None:
-            try:
-                on_retry(attempt + 2, attempts)
-            except Exception:
-                pass
-        if on_retry_detail is not None:
-            try:
-                on_retry_detail(attempt + 2, attempts, reason, delay)
-            except Exception:
-                pass
-        if cancel_event is None:
-            time.sleep(delay)
-        elif cancel_event.wait(delay):
-            raise BackendError("The request was cancelled.")
-        waited += delay
+    wait_or_give_up = _make_retry_waiter(
+        service_name, attempts, max_retry_wait, cancel_event,
+        on_retry, on_retry_detail,
+    )
 
     for attempt in range(attempts):
         if cancelled():
@@ -3962,7 +4089,7 @@ def _http_post_json(url, payload, headers, timeout, service_name="backend",
                 retry_after = exc.headers.get("Retry-After")
             except Exception:
                 retry_after = None
-            server_forbids_retry = _server_forbids_retry(exc.headers)
+            may_retry = _http_retry_allowed(exc.code, exc.headers, codes)
             # Release the connection without draining a potentially unbounded
             # error body into memory (v1.38, notes_014 G) — retrying must not
             # wait for that either.
@@ -3970,7 +4097,7 @@ def _http_post_json(url, payload, headers, timeout, service_name="backend",
                 exc.close()
             except Exception:
                 pass
-            if exc.code in codes and attempt < attempts - 1 and not server_forbids_retry:
+            if may_retry and attempt < attempts - 1:
                 wait_or_give_up(attempt, retry_after, retry_reason_for_code(exc.code))
                 continue
             raise BackendError(_friendly_http_message(exc.code, service_name))
@@ -4312,33 +4439,17 @@ def call_elevenlabs_tts(config_snapshot, text: str) -> bytes:
         config_snapshot.get("_on_retry") if isinstance(config_snapshot, dict) else None
     )
     attempts = HTTP_MAX_ATTEMPTS
-    max_retry_wait = 30.0
-    waited = 0.0
     last_message = None
+    on_retry_detail = (
+        config_snapshot.get("_on_retry_detail") if isinstance(config_snapshot, dict) else None
+    )
 
     def cancelled() -> bool:
         return cancel_event is not None and cancel_event.is_set()
 
-    def wait_or_give_up(attempt, retry_after=None):
-        nonlocal waited
-        if cancelled():
-            raise BackendError("The request was cancelled.")
-        if on_retry is not None:
-            try:
-                on_retry(attempt + 2, attempts)
-            except Exception:
-                pass
-        delay = _backoff_delay(attempt, retry_after)
-        if delay > max_retry_wait - waited:
-            raise BackendError(
-                "ElevenLabs needs a longer pause than this app allows. "
-                "Please retry later."
-            )
-        if cancel_event is None:
-            time.sleep(delay)
-        elif cancel_event.wait(delay):
-            raise BackendError("The request was cancelled.")
-        waited += delay
+    wait_or_give_up = _make_retry_waiter(
+        "ElevenLabs", attempts, 30.0, cancel_event, on_retry, on_retry_detail,
+    )
 
     for attempt in range(attempts):
         if cancelled():
@@ -4356,6 +4467,8 @@ def call_elevenlabs_tts(config_snapshot, text: str) -> bytes:
                 retry_after = exc.headers.get("Retry-After")
             except Exception:
                 retry_after = None
+            may_retry = _http_retry_allowed(
+                exc.code, exc.headers, HTTP_RETRYABLE_CODES)
             # Release the connection without draining a potentially unbounded
             # error body into memory (v1.38, notes_014 G) — retrying must not
             # wait for that either.
@@ -4363,8 +4476,8 @@ def call_elevenlabs_tts(config_snapshot, text: str) -> bytes:
                 exc.close()
             except Exception:
                 pass
-            if exc.code in HTTP_RETRYABLE_CODES and attempt < attempts - 1:
-                wait_or_give_up(attempt, retry_after)
+            if may_retry and attempt < attempts - 1:
+                wait_or_give_up(attempt, retry_after, retry_reason_for_code(exc.code))
                 continue
             raise BackendError(_elevenlabs_friendly_message(exc.code, ""))
         except ssl.SSLError:
@@ -9137,6 +9250,9 @@ if GUI_AVAILABLE:
                     return
             except tk.TclError:  # pragma: no cover - window closed
                 return
+            guard = getattr(self, "_single_instance", None)
+            if guard is not None and guard.show_requested():
+                self._show_window()  # v1.81: a second launch asked for us
             if self._restore_hotkey.fired.is_set():
                 self._restore_hotkey.fired.clear()
                 self._show_window()
@@ -10530,8 +10646,19 @@ def main():
             "    pip install customtkinter>=5.2.0\n"
         )
         return 1
+    guard = None
+    if _single_instance_wanted():
+        guard = SingleInstance(config_path())
+        if not guard.acquire():
+            guard.signal_existing()  # v1.81: show the running window instead
+            return 0
     app = PlumeApp()
-    app.mainloop()
+    app._single_instance = guard
+    try:
+        app.mainloop()
+    finally:
+        if guard is not None:
+            guard.release()
     return 0
 
 

@@ -6763,7 +6763,7 @@ class TestPitchPreservingSpeechWiring(_SourceGuards, unittest.TestCase):
         self.assertIn('preserve_pitch=bool(self.config_data.get("preserve_speech_pitch"))', body)
 
     def test_app_version(self):
-        self.assertEqual(plume.APP_VERSION, "1.80")
+        self.assertEqual(plume.APP_VERSION, "1.81")
 
 
 class _TempFiles:
@@ -7586,6 +7586,182 @@ class TestCopyMainLayoutV180(_SourceGuards, unittest.TestCase):
         self.assertIn('text="Stop", width=54,', src)
         self.assertIn('text="Use as input", width=96,', src)
         self.assertNotIn('main_buttons, text="Speak", width=100', src)
+
+
+class TestRetryPolicyV181(unittest.TestCase):
+    """v1.81: one retry policy for Claude/Ollama (_http_post_json) and ElevenLabs."""
+
+    CODES = plume.HTTP_RETRYABLE_CODES
+
+    def _err(self, code, headers=None):
+        return urllib.error.HTTPError("http://x", code, "e", headers or {}, io.BytesIO(b""))
+
+    def _speak(self, side_effect, cancel_event=None, **extra):
+        snapshot = {"elevenlabs_api_key": "k", "_cancel_event": cancel_event}
+        snapshot.update(extra)
+        waits = []
+        with mock.patch.object(plume.urllib.request, "urlopen", side_effect=side_effect) as m, \
+                mock.patch.object(plume.time, "sleep", side_effect=waits.append):
+            try:
+                result = plume.call_elevenlabs_tts(snapshot, "bonjour")
+                error = None
+            except plume.BackendError as exc:
+                result, error = None, exc
+        return m.call_count, result, error, waits
+
+    def test_policy_table(self):
+        allowed = plume._http_retry_allowed
+        self.assertFalse(allowed(503, {"x-should-retry": "false"}, self.CODES))
+        self.assertFalse(allowed(429, {"x-should-retry": " FALSE "}, self.CODES))
+        self.assertTrue(allowed(503, {}, self.CODES))
+        self.assertTrue(allowed(429, {}, self.CODES))
+        self.assertTrue(allowed(408, {}, self.CODES))
+        self.assertTrue(allowed(500, {"x-should-retry": "true"}, self.CODES))
+        self.assertFalse(allowed(500, {}, self.CODES))
+        for code in (400, 401, 403, 404, 422):
+            self.assertFalse(allowed(code, {}, self.CODES))
+            self.assertFalse(allowed(code, {"x-should-retry": "true"}, self.CODES))
+        self.assertFalse(allowed(503, None, frozenset()))
+
+    def test_tts_false_header_stops_immediately(self):
+        count, _, error, waits = self._speak([self._err(503, {"x-should-retry": "false"})])
+        self.assertEqual(count, 1)
+        self.assertIsNotNone(error)
+        self.assertEqual(waits, [])
+
+    def test_tts_true_header_retries_unlisted_5xx(self):
+        count, audio, error, _ = self._speak([self._err(500, {"x-should-retry": "true"}), _FakeResp(b"pcm")])
+        self.assertEqual((count, audio, error), (2, b"pcm", None))
+
+    def test_tts_no_retry_on_other_4xx(self):
+        for code in (400, 401, 404, 422):
+            count, _, error, _ = self._speak([self._err(code, {"x-should-retry": "true"})])
+            self.assertEqual(count, 1, code)
+            self.assertIsNotNone(error)
+
+    def test_tts_retries_408_and_429(self):
+        for code in (408, 429):
+            count, audio, error, waits = self._speak([self._err(code), _FakeResp(b"pcm")])
+            self.assertEqual((count, audio, error), (2, b"pcm", None), code)
+            self.assertEqual(len(waits), 1)
+
+    def test_tts_retry_after_respected_and_budget_refused(self):
+        count, audio, _, waits = self._speak(
+            [self._err(429, {"Retry-After": "7"}), _FakeResp(b"pcm")])
+        self.assertEqual((count, audio, waits), (2, b"pcm", [7.0]))
+        seen = []
+        count, _, error, waits = self._speak(
+            [self._err(429, {"Retry-After": "999"})], _on_retry=lambda *a: seen.append(a))
+        self.assertEqual((count, waits, seen), (1, [], []))
+        self.assertIn("longer pause", str(error))
+
+    def test_tts_backoff_bounded_and_gives_up(self):
+        count, _, error, waits = self._speak([self._err(503)] * 10)
+        self.assertEqual(count, plume.HTTP_MAX_ATTEMPTS)
+        self.assertEqual(len(waits), plume.HTTP_MAX_ATTEMPTS - 1)
+        self.assertTrue(all(0 < w <= plume.HTTP_BACKOFF_CAP for w in waits))
+        self.assertIsNotNone(error)
+
+    def test_tts_stop_cancels_backoff_wait(self):
+        event = threading.Event()
+        event.set()
+        count, _, error, _ = self._speak([self._err(503)], cancel_event=event)
+        self.assertEqual(count, 0)
+        self.assertIn("cancelled", str(error))
+        # Stop arriving during the backoff wait wakes it and aborts the retry.
+        event = threading.Event()
+        with mock.patch.object(plume.urllib.request, "urlopen", side_effect=[self._err(503), _FakeResp(b"x")]) as m, \
+                mock.patch.object(event, "wait", return_value=True):
+            with self.assertRaises(plume.BackendError):
+                plume.call_elevenlabs_tts(
+                    {"elevenlabs_api_key": "k", "_cancel_event": event}, "t")
+        self.assertEqual(m.call_count, 1)
+
+    def test_tts_progress_callbacks_only_for_real_retries(self):
+        detail = []
+        count, audio, _, _ = self._speak(
+            [self._err(503), _FakeResp(b"pcm")],
+            _on_retry_detail=lambda *a: detail.append(a))
+        self.assertEqual(audio, b"pcm")
+        self.assertEqual(len(detail), 1)
+        self.assertEqual(detail[0][2], "http_5xx")
+
+    def test_json_backend_honours_true_header_and_4xx_rule(self):
+        def run(effects):
+            with mock.patch.object(plume.urllib.request, "urlopen", side_effect=effects) as m, \
+                    mock.patch.object(plume.time, "sleep"):
+                try:
+                    plume._http_post_json("http://x", {}, {}, 5)
+                except plume.BackendError:
+                    pass
+            return m.call_count
+        self.assertEqual(run([self._err(404, {"x-should-retry": "true"})]), 1)
+        self.assertEqual(run([self._err(503, {"x-should-retry": "false"})]), 1)
+        self.assertEqual(run([self._err(500, {"x-should-retry": "true"}), _FakeResp(b"{}")]), 2)
+
+
+class _FakeResp:
+    def __init__(self, data):
+        self._data = data
+
+    def read(self, n=-1):
+        return self._data
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+class TestSingleInstanceV181(unittest.TestCase):
+    """v1.81 (M6): one Plume per config file, via a named Windows mutex."""
+
+    def test_opt_out_flags(self):
+        self.assertTrue(plume._single_instance_wanted([], {}))
+        self.assertFalse(plume._single_instance_wanted(["--allow-multiple"], {}))
+        self.assertFalse(plume._single_instance_wanted([], {"PLUME_ALLOW_MULTIPLE": "1"}))
+        self.assertTrue(plume._single_instance_wanted([], {"PLUME_ALLOW_MULTIPLE": "0"}))
+
+    def test_names_keyed_on_config_path(self):
+        a = plume.SingleInstance("C:/one/plume_config.json")
+        b = plume.SingleInstance("C:/two/plume_config.json")
+        self.assertNotEqual(a.mutex_name, b.mutex_name)
+        self.assertEqual(a.mutex_name, plume.SingleInstance("c:\\ONE\\plume_config.json").mutex_name)
+
+    def test_non_windows_never_blocks(self):
+        with mock.patch.object(plume.sys, "platform", "linux"):
+            guard = plume.SingleInstance("x")
+            self.assertTrue(guard.acquire())
+            self.assertFalse(guard.show_requested())
+            guard.signal_existing()
+            guard.release()
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows named mutex")
+    def test_second_instance_refused_and_first_is_signalled(self):
+        key = "C:/plume-test-{}/plume_config.json".format(os.getpid())
+        first, second = plume.SingleInstance(key), plume.SingleInstance(key)
+        try:
+            self.assertTrue(first.acquire())
+            self.assertFalse(first.show_requested())
+            self.assertFalse(second.acquire())
+            second.signal_existing()
+            self.assertTrue(first.show_requested())
+            self.assertFalse(first.show_requested())  # auto-reset: consumed once
+        finally:
+            second.release()
+            first.release()
+        third = plume.SingleInstance(key)
+        try:
+            self.assertTrue(third.acquire())  # released, so a new start is allowed
+        finally:
+            third.release()
+
+    def test_poll_shows_window_on_request(self):
+        with open(os.path.join(os.path.dirname(__file__), "..", "plume.py"), encoding="utf-8") as f:
+            source = f.read()
+        self.assertIn("guard.show_requested()", source)
+        self.assertIn("guard.signal_existing()", source)
 
 
 if __name__ == "__main__":

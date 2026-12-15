@@ -10,6 +10,16 @@ and Codex CLI. Update it at the end of every session.
 
 ---
 
+## 2026-12-15 (Europe/London) — Claude Code (claude-sonnet-5-5), v1.81
+
+- **Brief:** v1.81 reliability follow-ups, given in the session prompt (no written brief entry). Scope: ElevenLabs retry, M6 two-instance protection, optional SimpleQueue.
+- **Done:** (1) `call_elevenlabs_tts` and `_http_post_json` now share `_http_retry_allowed` (x-should-retry false stops, true retries unlisted 5xx, 4xx other than 408/429 never retried, 408 retried) and `_make_retry_waiter` (Retry-After, 30 s budget, jittered cap, `cancel_event.wait` so Stop wakes it, callbacks only for real retries; speech now also feeds `_on_retry_detail`). (2) `SingleInstance` (named mutex + auto-reset event, keyed on config path); `main()` signals the running instance, which shows itself from the existing 200 ms `_poll_restore_hotkey`; `--allow-multiple` / `PLUME_ALLOW_MULTIPLE=1` opts out. Chosen over a file lock because it also stops the stale-in-memory-state overwrite a lock around the writer cannot prevent, and reuses the existing poll (no WNDPROC subclassing). APP_VERSION 1.81.
+- **Not done:** SimpleQueue (M4) skipped: not small (many `after()` call sites). `bool(data.get("changes_made"))` still unfixed.
+- **Tests:** 847 to 862, all OK, no network. 6 s launch smoke OK (temp copy, temp config). Live: second launch exited rc 0 in 0.8 s with the first still running; `--allow-multiple` ran a third. Hotkey: production Plume not running; Plume held Ctrl+Shift+T (an outside RegisterHotKey got 1409, free again after exit). The keypress effect itself (quick translate firing) was not observed, so still pending. Second-launch window raise not visually checked with a hidden-to-tray window.
+- **Files:** plume.py, tests/test_translator_logic.py, CHANGELOG.md, ROADMAP.md, docs/SESSION_HANDOFF.md. Not pushed or tagged.
+
+---
+
 ## 2026-12-15 (Europe/London) — Codex, ESO chat feasibility
 
 - On main, confirmed Tesseract lists French and English. Wrote the local plan in notes/01-Acrive/plume_notes_033.txt, also linked under notes/01_Active. Git ignores notes. Only this handoff is tracked for this task.
@@ -68,33 +78,3 @@ and Codex CLI. Update it at the end of every session.
 - **v1.78 built** (focus fix, `_clipboard_read_safe` via after(), `quick_translate_quiet` + Settings checkbox, tray item, ShortcutsDialog on F1/Ctrl+/; APP_VERSION 1.78; tests OK; F1 dialog screenshot-checked). Quiet mode reuses the existing hidden-window "Translation ready." tray notice; it is not hardware-tested with a real hidden window and global hotkey.
 - **Next:** build v1.79. Untracked/backup/tooling files remain unstaged. README "Clear or 'Use as input'" wording is fixed in v1.75.
 - **Files touched:** ROADMAP.md, docs/SESSION_HANDOFF.md.
-
-## 2026-11-22 (Europe/London) — Grok Bot
-
-- **Tool:** Grok Bot (Keeley)
-- **Model:** Grok Bot
-- **Branch / commit:** main @ f4164bb (2026-10-22, "v1.73 - Reply says which message it answers"); tag v1.72 is the newest tag (v1.73 may be untagged); working tree dirty
-
-### Done this session
-
-- Added the missing multi-CLI workflow files: CLAUDE.md (thin @AGENTS.md import), CHANGELOG.md (recent commits only), docs/SESSION_HANDOFF.md and docs/SESSION_HANDOFF_ARCHIVE.md. Existing AGENTS.md (2,996 bytes), ROADMAP.md (235,613 bytes) and README.md were left unchanged.
-
-### In progress
-
-- Nothing in progress. Current head is v1.73.
-
-### Next steps
-
-- Continue from ROADMAP.md for any work after v1.73.
-- Check whether a v1.73 tag and GitHub Release are still needed (newest tag found locally was v1.72).
-
-### Known issues / blockers
-
-- Untracked: GROK_ACCESS.txt, .agents/, .grok/. Faithful translation remains the standing rule (see README.md / AGENTS.md).
-
-### Files touched
-
-- CLAUDE.md
-- CHANGELOG.md
-- docs/SESSION_HANDOFF.md
-- docs/SESSION_HANDOFF_ARCHIVE.md
