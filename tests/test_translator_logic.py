@@ -473,25 +473,29 @@ class TestPlaceholders(unittest.TestCase):
         mapping = {plume.PH_TOKEN.format(0): "[Name]"}
         result = valid_result()
         result["main_translation"] = "Bonjour, ravi de vous voir"  # token absent
-        _, warnings = plume.restore_result_tokens(result, mapping)
-        self.assertTrue(warnings)
+        # v1.80 (M5): a dropped token is rejected, not merely warned about.
+        with self.assertRaises(plume.TranslationValidationError):
+            plume.restore_result_tokens(result, mapping)
 
     def test_present_token_no_warning_and_restored(self):
         token = plume.PH_TOKEN.format(0)
         mapping = {token: "[Name]"}
         result = valid_result()
         result["main_translation"] = "Bonjour " + token
-        result, warnings = plume.restore_result_tokens(result, mapping)
-        self.assertFalse(warnings)
+        result["variations"] = [
+            dict(v, translation=v["translation"] + " " + token)
+            for v in result["variations"]
+        ]
+        result = plume.restore_result_tokens(result, mapping)
         self.assertIn("[Name]", result["main_translation"])
 
     def test_warning_does_not_leak_original_value(self):
         mapping = {plume.PH_TOKEN.format(0): "SecretName"}
         result = valid_result()
         result["main_translation"] = "Bonjour"  # token missing
-        _, warnings = plume.restore_result_tokens(result, mapping)
-        self.assertTrue(warnings)
-        self.assertNotIn("SecretName", " ".join(warnings))
+        with self.assertRaises(plume.TranslationValidationError) as ctx:
+            plume.restore_result_tokens(result, mapping)
+        self.assertNotIn("SecretName", str(ctx.exception))
 
     def test_keep_as_is_masks_and_restores_a_name(self):
         masked, mapping = plume.protect_text(
@@ -5606,11 +5610,11 @@ class TestEnglishCorrection(unittest.TestCase):
             "notes": [],
         })
         with mock.patch.object(plume, "run_backend", return_value=raw):
-            result = plume.correct_english(
-                dict(plume.DEFAULT_CONFIG),
-                "See you at test@example.com tomorrow.",
-            )
-        self.assertTrue(result["notes"])
+            with self.assertRaises(plume.TranslationValidationError):
+                plume.correct_english(
+                    dict(plume.DEFAULT_CONFIG),
+                    "See you at test@example.com tomorrow.",
+                )
 
 
 class TestDocumentationShape(unittest.TestCase):
@@ -6942,6 +6946,546 @@ class TestHistoryAutosaveV180(_TempFiles, unittest.TestCase):
                                side_effect=plume.HistoryError("x")):
             plume.PlumeApp._save_to_history(self._app(), "Bonjour", "", valid_result())
         self.assertEqual(self.read_bytes(self.hist), before)
+
+
+def _fake_app(text="A", situation="", direction=None, **over):
+    """A stand-in `self` for the real PlumeApp methods (no window needed)."""
+    app = mock.MagicMock()
+    state = {"input": text, "situation": situation,
+             "direction": direction or plume.DIR_AUTO}
+    app._state = state
+    app.winfo_exists.return_value = True
+    app._request_id = 1
+    app._speech_request_id = 0
+    app._edit_revision = 0
+    app._current_main = ""
+    app.config_data = {}
+    app._tts_temp_path = None
+    app._auto_copy_on_deliver = False
+    app._quick_incoming_reply = False
+    app._quick_quiet_run = False
+    app._input_text = lambda: state["input"]
+    app._situation_text = lambda: state["situation"]
+    app.direction_var.get = lambda: state["direction"]
+    app._sync_edit_revision = lambda *a: None
+    app._work_changed = lambda *a: plume.PlumeApp._work_changed(app, *a)
+    for key, value in over.items():
+        setattr(app, key, value)
+    return app
+
+
+@unittest.skipUnless(plume.GUI_AVAILABLE, "needs the GUI classes")
+class TestStaleDeliveryV180(unittest.TestCase):
+    """notes_032 M1: changed work is dropped before anything is shown."""
+
+    def _deliver(self, app, payload=None, snap="A", situation="", direction=None,
+                 revision=None, rid=1):
+        payload = payload or ("ok", valid_result())
+        plume.PlumeApp._deliver(app, rid, snap, situation, payload, None,
+                                direction, revision)
+
+    def test_unchanged_work_is_rendered_and_saved(self):
+        app = _fake_app()
+        self._deliver(app, direction=plume.DIR_AUTO, revision=0)
+        app._render_result.assert_called_once()
+        app._save_to_history.assert_called_once()
+
+    def test_edited_text_drops_success_and_failure(self):
+        for payload in (("ok", valid_result()), ("error", "Boom.")):
+            app = _fake_app(text="B")
+            self._deliver(app, payload)
+            app._render_result.assert_not_called()
+            app._save_to_history.assert_not_called()
+            app.advisory.configure.assert_not_called()
+            app._clear_quick_followup.assert_called()
+            app._refresh_status.assert_called_with(state="ready")
+
+    def test_a_changed_situation_or_direction_drops_the_result(self):
+        app = _fake_app(situation="formal")
+        self._deliver(app, situation="")
+        app._render_result.assert_not_called()
+        app = _fake_app(direction=plume.DIR_FR_EN)
+        self._deliver(app, direction=plume.DIR_EN_FR)
+        app._render_result.assert_not_called()
+
+    def test_edit_then_undo_is_caught_by_the_revision(self):
+        app = _fake_app(text="A", _edit_revision=2)  # text is back, revision moved
+        self._deliver(app, revision=1)
+        app._render_result.assert_not_called()
+
+    def test_the_id_check_stays_first_so_old_workers_unlock_nothing(self):
+        app = _fake_app(text="B", _request_id=5)
+        self._deliver(app, rid=4)
+        app.translate_btn.configure.assert_not_called()
+        app._refresh_status.assert_not_called()
+
+    def test_buttons_are_restored_before_a_changed_result_is_dropped(self):
+        app = _fake_app(text="B")
+        self._deliver(app)
+        app.translate_btn.configure.assert_called_with(state="normal", text="Translate")
+
+    def test_no_late_warning_remains(self):
+        src = _read_plume_source()
+        self.assertNotIn("Generated for an earlier message", src)
+        self.assertNotIn("Corrected for an earlier message", src)
+
+    def test_correction_for_changed_work_is_not_applied(self):
+        for payload in (("ok", {"corrected_text": "Fixed", "notes": ["x"]}),
+                        ("error", "Boom.")):
+            app = _fake_app(text="B", direction=plume.DIR_EN_FR)
+            plume.PlumeApp._deliver_correction(
+                app, 1, "A", payload, situation="", direction=plume.DIR_AUTO,
+                revision=0)
+            app.input_box.insert.assert_not_called()
+            app.advisory.configure.assert_not_called()
+            app._translate.assert_not_called()
+            app.direction_var.set.assert_not_called()
+
+    def test_correction_still_applies_when_nothing_changed(self):
+        app = _fake_app(text="A")
+        app.direction_var.get = lambda: plume.DIR_AUTO
+        plume.PlumeApp._deliver_correction(
+            app, 1, "A", ("ok", {"corrected_text": "Fixed", "notes": []}),
+            situation="", direction=plume.DIR_AUTO, revision=0)
+        app.input_box.insert.assert_called_once_with("1.0", "Fixed")
+        app._translate.assert_called_once()
+
+    def test_sync_counts_a_real_edit_once_and_cancels_speech(self):
+        class Box:
+            flag = True
+
+            def edit_modified(self, value=None):
+                if value is None:
+                    return self.flag
+                self.flag = value
+        app = _fake_app()
+        app.input_box._textbox = Box()
+        plume.PlumeApp._sync_edit_revision(app)
+        plume.PlumeApp._sync_edit_revision(app)  # the queued reset event
+        self.assertEqual(app._edit_revision, 1)
+        app._cancel_speech.assert_called_once()
+
+    def test_dispatch_captures_the_revision_and_direction(self):
+        src = _read_plume_source()
+        for name in ("def _translate(self):", "def _correct_then_translate"):
+            body = src[src.index(name):src.index("def _deliver", src.index(name))]
+            self.assertIn("edit_revision = self._edit_revision", body)
+            self.assertIn("_cancel_speech()", body)
+        self.assertIn('"<<Modified>>", self._sync_edit_revision', src)
+
+
+@unittest.skipUnless(plume.GUI_AVAILABLE, "needs the GUI classes")
+class TestSpeechCancellationV180(unittest.TestCase):
+    """notes_032 M2 and M3: cancel is distinct from stop; no leaked files."""
+
+    def test_cancel_supersedes_pending_speech_and_stops_playback(self):
+        app = _fake_app()
+        plume.PlumeApp._cancel_speech(app)
+        self.assertEqual(app._speech_request_id, 1)
+        for name in ("_new_speech_cancel", "_stop_speech", "_cleanup_tts_file"):
+            getattr(app, name).assert_called_once()
+
+    def test_a_callback_that_was_pending_when_stop_was_pressed_cannot_play(self):
+        app = _fake_app()
+        app._speech_request_id = 3
+        pending_id = app._speech_request_id
+        plume.PlumeApp._cancel_speech(app)
+        plume.PlumeApp._deliver_speech(
+            app, pending_id, ("ok", (b"\x00\x00", b"wav")), "key", 1.0)
+        plume.PlumeApp._play_if_current(app, pending_id, b"wav", "Speaking again.")
+        app._play_wav_bytes.assert_not_called()
+
+    def test_low_level_stop_uses_playsound_none_zero_and_keeps_the_id(self):
+        fake_winsound = mock.Mock()
+        app = _fake_app()
+        with mock.patch.dict(sys.modules, {"winsound": fake_winsound}):
+            plume.PlumeApp._stop_speech(app)
+        fake_winsound.PlaySound.assert_called_once_with(None, 0)
+        self.assertEqual(app._speech_request_id, 0)
+
+    def test_stop_button_and_result_replacement_cancel(self):
+        src = _read_plume_source()
+        self.assertIn('text="Stop", width=70, command=self._cancel_speech', src)
+        body = src[src.index("def _render_result"):src.index("self._reset_finishing_touches()",
+                                                             src.index("def _render_result"))]
+        self.assertIn("self._cancel_speech()", body)
+
+    def _app_with_audio(self):
+        app = _fake_app()
+        app._cleanup_tts_file = lambda: plume.PlumeApp._cleanup_tts_file(app)
+        app._retry_tts_cleanup = mock.Mock()
+        return app
+
+    def test_a_locked_file_defers_the_replay_without_overwriting_the_path(self):
+        app = self._app_with_audio()
+        app._tts_temp_path = "locked.wav"
+        with mock.patch.object(plume.os, "remove", side_effect=PermissionError), \
+                mock.patch.object(plume.tempfile, "mkstemp") as mk, \
+                mock.patch.dict(sys.modules, {"winsound": mock.Mock()}):
+            ok = plume.PlumeApp._play_wav_bytes(app, b"wav")
+        self.assertFalse(ok)
+        mk.assert_not_called()
+        self.assertEqual(app._tts_temp_path, "locked.wav")
+        app.advisory.configure.assert_called_with(text="Audio is still closing. Try again.")
+        app._retry_tts_cleanup.assert_called_once_with("locked.wav")
+
+    def test_a_playsound_runtime_error_cleans_up_and_reports(self):
+        app = self._app_with_audio()
+        fake = mock.Mock()
+        fake.PlaySound.side_effect = RuntimeError("no device")
+        fake.SND_FILENAME, fake.SND_ASYNC = 1, 2
+        with mock.patch.dict(sys.modules, {"winsound": fake}):
+            ok = plume.PlumeApp._play_wav_bytes(app, b"RIFF....")
+        self.assertFalse(ok)
+        self.assertIsNone(app._tts_temp_path)
+        app.advisory.configure.assert_called_with(text="Could not play the audio.")
+
+    def test_a_failed_write_leaves_no_file_behind(self):
+        app = self._app_with_audio()
+        made = []
+        real_mkstemp = plume.tempfile.mkstemp
+
+        def tracking(*a, **k):
+            fd, path = real_mkstemp(*a, **k)
+            made.append(path)
+            return fd, path
+        with mock.patch.object(plume.tempfile, "mkstemp", side_effect=tracking), \
+                mock.patch.object(plume.os, "fdopen", side_effect=OSError("disk full")), \
+                mock.patch.dict(sys.modules, {"winsound": mock.Mock()}):
+            ok = plume.PlumeApp._play_wav_bytes(app, b"wav")
+        self.assertFalse(ok)
+        self.assertEqual(len(made), 1)
+        self.assertFalse(os.path.exists(made[0]) and app._tts_temp_path)
+
+    def test_success_is_reported_and_the_path_is_tracked(self):
+        app = self._app_with_audio()
+        fake = mock.Mock()
+        fake.SND_FILENAME, fake.SND_ASYNC = 1, 2
+        with mock.patch.dict(sys.modules, {"winsound": fake}):
+            ok = plume.PlumeApp._play_wav_bytes(app, b"RIFF....")
+        try:
+            self.assertTrue(ok)
+            self.assertTrue(os.path.exists(app._tts_temp_path))
+        finally:
+            if app._tts_temp_path and os.path.exists(app._tts_temp_path):
+                os.remove(app._tts_temp_path)
+
+    def test_replay_success_status_only_when_playback_started(self):
+        app = _fake_app()
+        app._play_wav_bytes = mock.Mock(return_value=False)
+        plume.PlumeApp._play_if_current(app, 0, b"wav", "Speaking again.")
+        for call in app._refresh_status.call_args_list:
+            self.assertNotEqual(call.kwargs.get("state"), "Speaking again.")
+        app._play_wav_bytes = mock.Mock(return_value=True)
+        plume.PlumeApp._play_if_current(app, 0, b"wav", "Speaking again.")
+        app._refresh_status.assert_called_with(state="Speaking again.")
+
+    def test_cleanup_treats_a_missing_file_as_gone_and_keeps_a_locked_one(self):
+        app = self._app_with_audio()
+        app._tts_temp_path = "gone.wav"
+        with mock.patch.object(plume.os, "remove", side_effect=FileNotFoundError):
+            plume.PlumeApp._cleanup_tts_file(app)
+        self.assertIsNone(app._tts_temp_path)
+        app._tts_temp_path = "locked.wav"
+        with mock.patch.object(plume.os, "remove", side_effect=PermissionError):
+            plume.PlumeApp._cleanup_tts_file(app)
+        self.assertEqual(app._tts_temp_path, "locked.wav")
+
+    def test_cleanup_retry_stops_when_the_tracked_path_changed(self):
+        app = _fake_app()
+        callbacks = []
+        app.after = lambda ms, fn: callbacks.append(fn)
+        app._tts_temp_path = "old.wav"
+        plume.PlumeApp._retry_tts_cleanup(app, "old.wav")
+        app._tts_temp_path = "new.wav"
+        with mock.patch.object(plume.os, "remove") as remove:
+            callbacks.pop()()
+        remove.assert_not_called()
+        self.assertEqual(app._tts_temp_path, "new.wav")
+
+    def test_failed_cached_stretch_reaches_the_guarded_error_delivery(self):
+        app = _fake_app()
+        app.config_data = {"preserve_speech_pitch": True}
+        app.speech_rate_var.get = lambda: plume.speech_rate_label(0.75)
+        app._speech_cache = []
+        app.after = lambda ms, fn: fn()
+        started = []
+
+        class Inline:
+            def __init__(self, target=None, daemon=None):
+                started.append(target)
+
+            def start(self):
+                started[-1]()
+        with mock.patch.object(plume, "lookup_speech_pcm", return_value=b"\x00\x00" * 4000), \
+                mock.patch.object(plume, "build_speech_wav_bytes",
+                                  side_effect=ValueError("boom")), \
+                mock.patch.object(plume.threading, "Thread", Inline):
+            plume.PlumeApp._speak(app, "Bonjour")
+        args = app._deliver_speech.call_args.args
+        self.assertEqual(args[1][0], "error")
+        self.assertEqual(args[0], app._speech_request_id)
+
+    def test_speech_error_delivery_resets_the_status_line(self):
+        app = _fake_app()
+        plume.PlumeApp._deliver_speech(app, 0, ("error", "Nope."), "k", 1.0)
+        app.advisory.configure.assert_called_with(text="Nope.")
+        app._refresh_status.assert_called_with()
+
+
+@unittest.skipUnless(plume.GUI_AVAILABLE, "needs the GUI classes")
+class TestDialogLifecycleV180(unittest.TestCase):
+    """notes_032 M4: dialog callbacks ride the surviving root."""
+
+    def _detect(self, after_raises=None, entry_after="mine", exists=True):
+        dlg = mock.MagicMock()
+        dlg.winfo_exists.return_value = exists
+        entries = iter(["mine", entry_after])
+        dlg.ollama_entry.get = lambda: next(entries)
+        scheduled = []
+        if after_raises:
+            dlg.master.after.side_effect = after_raises
+        else:
+            dlg.master.after = lambda ms, fn: scheduled.append(fn)
+
+        class Inline:
+            def __init__(self, target=None, daemon=None):
+                self.target = target
+
+            def start(self):
+                self.target()
+        with mock.patch.object(plume, "list_ollama_models", return_value=["a", "b"]), \
+                mock.patch.object(plume.threading, "Thread", Inline):
+            plume.SettingsDialog._detect_models(dlg)
+        for fn in scheduled:
+            fn()
+        return dlg
+
+    def test_detect_reports_a_count_not_the_names(self):
+        dlg = self._detect()
+        dlg._finish_detect.assert_called_once_with(["a", "b"], "Found 2 local models.")
+
+    def test_a_model_edited_during_discovery_is_kept(self):
+        dlg = self._detect(entry_after="typed by hand")
+        dlg._finish_detect.assert_called_once_with([], "Model selection kept.")
+
+    def test_a_closing_application_is_ignored_quietly(self):
+        for exc in (RuntimeError("main thread is not in main loop"), plume.tk.TclError("x")):
+            dlg = self._detect(after_raises=exc)
+            dlg._finish_detect.assert_not_called()
+
+    def test_a_destroyed_dialog_is_not_touched(self):
+        dlg = self._detect(exists=False)
+        dlg._finish_detect.assert_not_called()
+
+    def test_no_worker_registers_after_behind_a_bare_existence_check(self):
+        src = _read_plume_source()
+        import re as _re
+        self.assertIsNone(_re.search(r"winfo_exists\(\):\s*\n\s*self\.after\(0", src))
+
+
+class TestPlaceholderIntegrityV180(unittest.TestCase):
+    """notes_032 M5."""
+
+    def _result(self, main, alts=None, meaning=None):
+        result = valid_result(main=main)
+        if alts is not None:
+            for variation, text in zip(result["variations"], alts):
+                variation["translation"] = text
+        if meaning is not None:
+            result["variations"][0]["english_meaning_check"] = meaning
+        return result
+
+    def _mapping(self):
+        return {plume.PH_TOKEN.format(0): "Kes", plume.PH_TOKEN.format(1): "Aria"}
+
+    def _alts(self, *suffixes):
+        base = ["Un", "Deux", "Trois", "Quatre", "Cinq"]
+        return ["{} {}".format(b, s) for b, s in zip(base, suffixes)]
+
+    def test_nested_tokens_restore_outer_first(self):
+        text = "See https://example.org/path now"
+        masked, mapping = plume.protect_text(text, extra_terms=["example"])
+        self.assertEqual(len(mapping), 2)  # the word, then the URL around it
+        self.assertNotIn("example", masked)
+        self.assertEqual(plume.restore_tokens(masked, mapping), text)
+
+    def test_each_output_is_checked_on_its_own(self):
+        t0, t1 = plume.PH_TOKEN.format(0), plume.PH_TOKEN.format(1)
+        both = "{} et {}".format(t0, t1)
+        mapping = self._mapping()
+        masked = "Tell {} and {}".format(t0, t1)
+        # A token in one alternative must not excuse the main text's loss.
+        bad = self._result("Bonjour", self._alts(*([both] * 5)))
+        with self.assertRaises(plume.TranslationValidationError):
+            plume.restore_result_tokens(bad, dict(mapping), masked)
+        good = self._result(both, self._alts(*["%s %s" % (t1, t0), both, both, both, both]))
+        # distinct once restored? alternatives differ only by suffix words
+        good["variations"] = [dict(v, translation="{} v{}".format(both, i))
+                              for i, v in enumerate(good["variations"])]
+        out = plume.restore_result_tokens(good, dict(mapping), masked)
+        self.assertEqual(out["main_translation"], "Kes et Aria")
+
+    def test_reordering_is_valid_but_doubling_inventing_and_splitting_are_not(self):
+        t0, t1 = plume.PH_TOKEN.format(0), plume.PH_TOKEN.format(1)
+        masked = "Tell {} and {}".format(t0, t1)
+        mapping = self._mapping()
+
+        def check(main):
+            result = valid_result(main=main)
+            result["variations"] = [
+                dict(v, translation="{} et {} v{}".format(t0, t1, i))
+                for i, v in enumerate(result["variations"])]
+            return plume.restore_result_tokens(result, dict(mapping), masked)
+        self.assertEqual(check("{} puis {}".format(t1, t0))["main_translation"],
+                         "Aria puis Kes")
+        for bad in ("{} {} {}".format(t0, t0, t1), "{} {} {}".format(t0, t1, plume.PH_TOKEN.format(7)),
+                    "{} PH1⟧".format(t0), t0, "{}".format(t0 + t1[:-1])):
+            with self.assertRaises(plume.TranslationValidationError, msg=bad):
+                check(bad)
+
+    def test_meaning_checks_need_not_repeat_items_but_may_not_leave_markers(self):
+        t0, t1 = plume.PH_TOKEN.format(0), plume.PH_TOKEN.format(1)
+        masked = "Tell {} and {}".format(t0, t1)
+        both = "{} et {}".format(t0, t1)
+        ok = self._result(both, meaning="Tell them")
+        ok["variations"] = [dict(v, translation="{} v{}".format(both, i))
+                            for i, v in enumerate(ok["variations"])]
+        plume.restore_result_tokens(ok, dict(self._mapping()), masked)
+        bad = self._result(both, meaning="Tell ⟦PH9⟧")
+        bad["variations"] = ok["variations"][:0] + [
+            dict(v, translation="{} v{}".format(both, i))
+            for i, v in enumerate(bad["variations"])]
+        with self.assertRaises(plume.TranslationValidationError):
+            plume.restore_result_tokens(bad, dict(self._mapping()), masked)
+
+    def test_alternatives_that_collapse_after_restoration_are_rejected(self):
+        t0, t1 = plume.PH_TOKEN.format(0), plume.PH_TOKEN.format(1)
+        masked = "Tell {} and {}".format(t0, t1)
+        mapping = {t0: "x", t1: "x"}
+        result = valid_result(main="{} puis {}".format(t0, t1))
+        result["variations"] = [
+            dict(v, translation="a {} b {}".format(*pair)) for v, pair in zip(
+                result["variations"],
+                [(t0, t1), (t1, t0), ("q" + t0, t1), (t0, t1 + "r"), (t0 + t0, t1)])]
+        with self.assertRaises(plume.TranslationValidationError):
+            plume.restore_result_tokens(result, mapping, masked)
+
+    def test_literal_marker_input_is_refused_before_any_backend_call(self):
+        for text in ("Hello ⟦PH0⟧", "Hello ⟦ there", "Code PH12 here"):
+            with mock.patch.object(plume, "run_backend") as backend:
+                with self.assertRaises(plume.TranslationValidationError) as ctx:
+                    plume.translate(dict(plume.DEFAULT_CONFIG), text, "")
+                with self.assertRaises(plume.TranslationValidationError):
+                    plume.correct_english(dict(plume.DEFAULT_CONFIG), text)
+            backend.assert_not_called()
+            self.assertEqual(str(ctx.exception), plume.PLACEHOLDER_INPUT_MESSAGE)
+        # Not reserved when protection is off, nor for ordinary text.
+        plume.reject_reserved_markers("Hello ⟦", enabled=False)
+        plume.reject_reserved_markers("pH 7 and PH levels")
+
+    def test_a_mangled_output_is_rejected_by_translate_before_delivery(self):
+        text = "Tell Kes hello."
+        config = dict(plume.DEFAULT_CONFIG, keep_as_is_terms=["Kes"])
+        raw = json.dumps(valid_result(main="Dis bonjour."))  # token dropped
+        with mock.patch.object(plume, "run_backend", return_value=raw):
+            with self.assertRaises(plume.TranslationValidationError) as ctx:
+                plume.translate(config, text, "")
+        self.assertNotIn("Kes", str(ctx.exception))
+
+    def test_a_faithful_output_round_trips_through_translate(self):
+        text = "Tell Kes hello."
+        config = dict(plume.DEFAULT_CONFIG, keep_as_is_terms=["Kes"])
+        token = plume.PH_TOKEN.format(0)
+        result = valid_result(main="Dis bonjour a {}.".format(token))
+        result["variations"] = [
+            dict(v, translation="{} v{} {}".format(token, i, "x" * i))
+            for i, v in enumerate(result["variations"])]
+        with mock.patch.object(plume, "run_backend", return_value=json.dumps(result)):
+            out = plume.translate(config, text, "")
+        self.assertEqual(out["main_translation"], "Dis bonjour a Kes.")
+
+
+class TestAtomicWritersV180(_TempFiles, unittest.TestCase):
+    """notes_032 M6 and M7."""
+
+    def _leftovers(self):
+        return [n for n in os.listdir(self._tmp.name) if n.endswith(".tmp")]
+
+    def test_round_trip_and_unique_temp_names(self):
+        target = os.path.join(self._tmp.name, "x.json")
+        names = []
+        real = plume.tempfile.NamedTemporaryFile
+
+        def spy(*a, **k):
+            stream = real(*a, **k)
+            names.append(stream.name)
+            return stream
+        with mock.patch.object(plume.tempfile, "NamedTemporaryFile", side_effect=spy):
+            plume.write_json_atomic(target, {"a": 1})
+            plume.write_json_atomic(target, {"a": 2})
+        self.assertEqual(json.loads(self.read_bytes(target)), {"a": 2})
+        self.assertEqual(len(set(names)), 2)
+        self.assertNotIn(target + ".tmp", names)
+        self.assertEqual(self._leftovers(), [])
+
+    def test_non_finite_numbers_are_refused_and_nothing_is_left(self):
+        target = os.path.join(self._tmp.name, "x.json")
+        self.write(target, {"keep": True})
+        before = self.read_bytes(target)
+        with self.assertRaises(ValueError):
+            plume.write_json_atomic(target, {"n": float("nan")})
+        self.assertEqual(self.read_bytes(target), before)
+        self.assertEqual(self._leftovers(), [])
+
+    def test_a_failed_replace_keeps_the_file_and_removes_the_temp(self):
+        self.write(self.hist, [_hist_row("a")])
+        before = self.read_bytes(self.hist)
+        with mock.patch.object(plume.os, "replace", side_effect=OSError("denied")):
+            with self.assertRaises(plume.HistoryWriteError):
+                plume.save_history([_hist_row("a"), _hist_row("b")])
+        self.assertEqual(self.read_bytes(self.hist), before)
+        self.assertEqual(self._leftovers(), [])
+
+    def test_a_config_write_failure_is_not_damage(self):
+        with mock.patch.object(plume.os, "replace", side_effect=OSError("denied")):
+            with self.assertRaises(plume.ConfigWriteError) as ctx:
+                plume.save_config(dict(plume.DEFAULT_CONFIG))
+        self.assertEqual(str(ctx.exception), plume.SAVE_FAILED_MESSAGE)
+        self.assertIsInstance(ctx.exception, plume.ConfigError)
+        self.assertEqual(self._leftovers(), [])
+
+    def test_recursion_and_value_errors_become_write_errors_too(self):
+        for exc in (ValueError("x"), RecursionError()):
+            with mock.patch.object(plume, "write_json_atomic", side_effect=exc):
+                with self.assertRaises(plume.HistoryWriteError):
+                    plume.save_history([])
+                with self.assertRaises(plume.ConfigWriteError):
+                    plume.save_config({})
+
+    @unittest.skipUnless(plume.GUI_AVAILABLE, "needs the GUI classes")
+    def test_dialogs_never_offer_force_for_a_disk_error(self):
+        dlg = mock.MagicMock()
+        dlg._entries = []
+        with mock.patch.object(plume, "save_history",
+                               side_effect=plume.HistoryWriteError("disk")), \
+                mock.patch.object(plume, "messagebox") as box:
+            plume.HistoryDialog._persist(dlg)
+        box.askyesno.assert_not_called()
+        box.showerror.assert_called_once()
+        src = _read_plume_source()
+        save = src[src.index("def _save(self):", src.index("class SettingsDialog")):]
+        first = save.index("except ConfigWriteError")
+        self.assertIn("except ConfigError", save[first:first + 700])
+
+    @unittest.skipUnless(plume.GUI_AVAILABLE, "needs the GUI classes")
+    def test_primary_text_is_left_disabled_after_a_failed_insert(self):
+        app = mock.MagicMock()
+        app.primary_text.insert.side_effect = plume.tk.TclError("bad")
+        with self.assertRaises(plume.tk.TclError):
+            plume.PlumeApp._set_primary_text(app, "text")
+        self.assertEqual(
+            app.primary_text.configure.call_args_list[-1], mock.call(state="disabled"))
 
 
 if __name__ == "__main__":

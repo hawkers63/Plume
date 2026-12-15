@@ -35,6 +35,7 @@ module and exercise the logic without a display or CustomTkinter installed.
 from __future__ import annotations
 
 import array
+import contextlib
 import ctypes
 import difflib
 import hashlib
@@ -58,6 +59,7 @@ import urllib.error
 import urllib.request
 import uuid
 import wave
+from collections import Counter
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 
@@ -1349,6 +1351,46 @@ class ConfigError(Exception):
     """Raised when configuration cannot be saved safely."""
 
 
+class ConfigWriteError(ConfigError):
+    """The write itself failed (disk, permissions); the file is not damaged."""
+
+
+SAVE_FAILED_MESSAGE = (
+    "The file could not be saved. Check that the disk has space and can be "
+    "written to, then try again."
+)
+
+
+def write_json_atomic(path: str, data) -> None:
+    """Write *data* as JSON via a unique temp file, or leave *path* untouched.
+
+    v1.80 (notes_032 M6), shared by the config and history writers: a unique
+    temporary name in the target directory (two instances can no longer
+    share one ".tmp"), flush and fsync, os.replace, and the temporary is
+    removed on any failure so no private text is left behind. NaN and
+    Infinity are refused. Raises OSError, ValueError or RecursionError;
+    the callers turn those into their own write errors.
+    """
+    directory = os.path.dirname(path) or "."
+    os.makedirs(directory, exist_ok=True)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=directory, delete=False,
+            prefix=os.path.basename(path) + ".", suffix=".tmp",
+        ) as stream:
+            temporary = stream.name
+            json.dump(data, stream, ensure_ascii=False, indent=2, allow_nan=False)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+        temporary = None
+    finally:
+        if temporary:
+            with contextlib.suppress(OSError):
+                os.remove(temporary)
+
+
 def _coerce_choice(value, allowed, default):
     """Return *value* if it is one of *allowed*, otherwise *default*.
 
@@ -1514,15 +1556,10 @@ def save_config(config, force: bool = False) -> None:
             "The existing configuration file appears to be damaged. It was not "
             "overwritten. Use the Settings window's recovery save to replace it."
         )
-    directory = os.path.dirname(path)
-    os.makedirs(directory, exist_ok=True)
-    tmp_path = path + ".tmp"
-    payload = json.dumps(config, indent=2, ensure_ascii=False)
-    with open(tmp_path, "w", encoding="utf-8") as fh:
-        fh.write(payload)
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp_path, path)
+    try:
+        write_json_atomic(path, config)
+    except (OSError, ValueError, RecursionError):
+        raise ConfigWriteError(SAVE_FAILED_MESSAGE) from None
 
 
 # ---------------------------------------------------------------------------
@@ -1893,6 +1930,10 @@ class HistoryError(Exception):
     """Raised when local history cannot be saved safely."""
 
 
+class HistoryWriteError(HistoryError):
+    """The write itself failed (disk, permissions); the file is not damaged."""
+
+
 def history_path() -> str:
     return os.path.join(config_dir(), HISTORY_FILENAME)
 
@@ -1961,15 +2002,10 @@ def save_history(entries, force: bool = False) -> None:
         )
     if not force:
         load_history_strict()  # v1.80: skipped rows or bad ids refuse too
-    directory = os.path.dirname(path)
-    os.makedirs(directory, exist_ok=True)
-    tmp_path = path + ".tmp"
-    payload = json.dumps(entries, indent=2, ensure_ascii=False)
-    with open(tmp_path, "w", encoding="utf-8") as fh:
-        fh.write(payload)
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp_path, path)
+    try:
+        write_json_atomic(path, entries)
+    except (OSError, ValueError, RecursionError):
+        raise HistoryWriteError(SAVE_FAILED_MESSAGE) from None
 
 
 def _history_id_ok(row) -> bool:
@@ -2819,6 +2855,24 @@ def keep_as_is_pattern(term: str):
     return re.compile(r"(?<!\w)" + re.escape(term) + r"(?!\w)")
 
 
+# v1.80 (notes_032 M5): the marker syntax is reserved. A literal marker in the
+# input could collide with a generated token, and a marker the model mangled
+# must never reach the screen, so both directions test the same predicate.
+_MARKER_RESIDUE_RE = re.compile("[\u27e6\u27e7]|\\bPH\\d+\\b")
+PLACEHOLDER_INPUT_MESSAGE = (
+    "The text contains characters Plume reserves for protecting names and "
+    "links. Remove them and try again."
+)
+PLACEHOLDER_OUTPUT_MESSAGE = "Check the protected items and try again."
+PLACEHOLDER_ALTERED_MESSAGE = "A protected item was altered. Please try again."
+
+
+def reject_reserved_markers(text, enabled: bool = True) -> None:
+    """Raise TranslationValidationError if *text* holds literal marker syntax."""
+    if enabled and isinstance(text, str) and _MARKER_RESIDUE_RE.search(text):
+        raise TranslationValidationError(PLACEHOLDER_INPUT_MESSAGE)
+
+
 def protect_text(text: str, enabled: bool = True, extra_terms=None):
     """Replace protected material with ordered tokens.
 
@@ -2853,46 +2907,85 @@ def protect_text(text: str, enabled: bool = True, extra_terms=None):
 
 
 def restore_tokens(text: str, mapping: dict) -> str:
-    """Replace every token in *mapping* with its original substring."""
+    """Replace every token in *mapping* with its original substring.
+
+    Outer tokens first (reversed insertion order): a later token can wrap an
+    earlier one, as a URL wraps a protected word, and restoring forwards left
+    the inner marker behind (v1.80, notes_032 M5).
+    """
     if not mapping or not isinstance(text, str):
         return text
-    for token, original in mapping.items():
+    for token, original in reversed(list(mapping.items())):
         text = text.replace(token, original)
     return text
 
 
-def restore_result_tokens(result: dict, mapping: dict):
-    """Restore protected tokens throughout a validated result.
+def _expected_token_counts(mapping, masked=None):
+    """Tokens a faithful output must carry, with how many times each.
 
-    Returns (result, warnings). A single generic warning is added if any
-    expected token is missing from the model's output, which can happen if the
-    model altered or dropped a protected item. The warning never echoes the
-    original value, so no submitted content leaks into the interface.
+    Taken from the final masked input, where inner tokens are hidden inside
+    outer ones. Without *masked*, the tokens no other value contains.
     """
-    warnings = []
+    if masked is not None:
+        return Counter(_PH_TOKEN_RE.findall(masked))
+    return Counter({
+        token: 1 for token in mapping
+        if not any(token in other for other in mapping.values())
+    })
+
+
+def _check_protected_output(value, expected, mapping):
+    """Counts must match, then restore, then no marker may remain."""
+    if Counter(_PH_TOKEN_RE.findall(value)) != expected:
+        raise TranslationValidationError(PLACEHOLDER_OUTPUT_MESSAGE)
+    restored = restore_tokens(value, mapping)
+    if _MARKER_RESIDUE_RE.search(restored):
+        raise TranslationValidationError(PLACEHOLDER_ALTERED_MESSAGE)
+    return restored
+
+
+def restore_result_tokens(result: dict, mapping: dict, masked=None) -> dict:
+    """Check, then restore, protected tokens throughout a validated result.
+
+    v1.80 (notes_032 M5): the main translation and each alternative are
+    checked independently against the token counts of the masked input (a
+    token in one alternative can no longer excuse another's missing one),
+    and a mismatch raises before anything is rendered, cached or saved.
+    Reordering is fine: counts, not positions. Meaning checks need not repeat
+    every item, but are restored and checked for leftover markers, and the
+    alternatives are re-checked for distinctness once restored. Messages never
+    echo a protected value.
+    """
     if not mapping:
-        return result, warnings
-
-    blob_parts = [result.get("main_translation", "")]
-    for variation in result.get("variations", []):
-        blob_parts.append(variation.get("translation", ""))
-        blob_parts.append(variation.get("english_meaning_check", ""))
-    blob = "\n".join(blob_parts)
-
-    if any(token not in blob for token in mapping):
-        warnings.append(
-            "One or more protected items (such as a name, link, date or "
-            "placeholder) may not have been reproduced exactly. Please check "
-            "the result before sending it."
-        )
-
-    result["main_translation"] = restore_tokens(result["main_translation"], mapping)
+        return result
+    expected = _expected_token_counts(mapping, masked)
+    main = _check_protected_output(result["main_translation"], expected, mapping)
+    restored_variations = []
     for variation in result["variations"]:
-        variation["translation"] = restore_tokens(variation["translation"], mapping)
-        variation["english_meaning_check"] = restore_tokens(
-            variation["english_meaning_check"], mapping
-        )
-    return result, warnings
+        restored_variations.append({
+            **variation,
+            "translation": _check_protected_output(
+                variation["translation"], expected, mapping),
+            "english_meaning_check": _restore_free_text(
+                variation["english_meaning_check"], mapping),
+        })
+    seen = {normalise_for_uniqueness(main)}
+    for variation in restored_variations:
+        key = normalise_for_uniqueness(variation["translation"])
+        if key in seen:
+            raise TranslationValidationError(PLACEHOLDER_OUTPUT_MESSAGE)
+        seen.add(key)
+    result["main_translation"] = main
+    result["variations"] = restored_variations
+    return result
+
+
+def _restore_free_text(value, mapping):
+    """Restore tokens in prose (meaning checks, notes) and refuse residue."""
+    restored = restore_tokens(value, mapping)
+    if isinstance(restored, str) and _MARKER_RESIDUE_RE.search(restored):
+        raise TranslationValidationError(PLACEHOLDER_ALTERED_MESSAGE)
+    return restored
 
 
 def validate_source_size(text: str, limit: int = DEFAULT_MAX_INPUT_CHARS):
@@ -3642,6 +3735,7 @@ def parse_correction_result(raw) -> dict:
 def correct_english(config_snapshot, text: str) -> dict:
     """Mask, correct, restore. Mirrors translate()'s worker-thread shape."""
     protect = bool(config_snapshot.get("protect_placeholders", True))
+    reject_reserved_markers(text, protect)
     masked, mapping = protect_text(
         text,
         enabled=protect,
@@ -3655,12 +3749,14 @@ def correct_english(config_snapshot, text: str) -> dict:
         "English text to correct:\n{}".format(masked),
     )
     result = parse_correction_result(raw)
-    if mapping and any(token not in result["corrected_text"] for token in mapping):
+    if mapping:
+        # v1.80 (M5): the same independent count check and residue check.
+        result["corrected_text"] = _check_protected_output(
+            result["corrected_text"], _expected_token_counts(mapping, masked),
+            mapping)
         result["notes"] = [
-            "One or more protected items may not have been reproduced "
-            "exactly. Please check the corrected English before sending it."
-        ] + result.get("notes", [])
-    result["corrected_text"] = restore_tokens(result["corrected_text"], mapping)
+            _restore_free_text(note, mapping) for note in result.get("notes", [])
+        ]
     return result
 
 
@@ -4094,6 +4190,7 @@ def translate(config_snapshot, text, situation=""):
     glossary = normalise_glossary_entries(config_snapshot.get("translation_glossary"))
     previous = normalise_previous_exchange(config_snapshot.get("_previous_exchange"))
 
+    reject_reserved_markers(text, protect)
     masked, mapping = protect_text(
         text,
         enabled=protect,
@@ -4112,13 +4209,9 @@ def translate(config_snapshot, text, situation=""):
 
     raw = run_backend(config_snapshot, system_prompt, user_envelope)
     result = parse_translation_result(raw, forced_direction=direction)
-    result, warnings = restore_result_tokens(result, mapping)
+    result = restore_result_tokens(result, mapping, masked)
     if config_snapshot.get("_used_fallback"):
-        warnings = warnings + [
-            "Claude was unavailable; translated with local Ollama."
-        ]
-    if warnings:
-        result["notes"] = warnings + result.get("notes", [])
+        result["notes"] = [FALLBACK_NOTE] + result.get("notes", [])
     return result
 
 
@@ -4629,11 +4722,12 @@ FIDELITY_NUMBER_NOTE = "A number in the source does not appear in the translatio
 FIDELITY_URL_NOTE = "A source web address is missing from the translations."
 FIDELITY_KEEP_NOTE = "A Keep-as-is term does not appear in the translations."
 FIDELITY_GLOSSARY_NOTE = "A glossary term does not appear as its preferred rendering."
+FALLBACK_NOTE = "Claude was unavailable; translated with local Ollama."
 ADVISORY_CHECK_LANGUAGE = "Check the detected language."
 ADVISORY_CHECK_WORDING = "Check the wording and protected items."
 TRUSTED_LOCAL_ADVISORIES = frozenset({
     FIDELITY_NUMBER_NOTE, FIDELITY_URL_NOTE, FIDELITY_KEEP_NOTE,
-    FIDELITY_GLOSSARY_NOTE,
+    FIDELITY_GLOSSARY_NOTE, FALLBACK_NOTE,
 })
 
 
@@ -4735,10 +4829,16 @@ def advisory_text_from_result(result: dict, extra_notes=None,
     if _has_text([result.get("language_note", "")]):
         messages.append(ADVISORY_CHECK_LANGUAGE)
     model_notes = list(result.get("notes") or []) + list(extra_notes or [])
-    if _has_text(model_notes):
+    # Exact membership only: Plume's own fixed notes ride in the same lists.
+    def _is_trusted(note):
+        return isinstance(note, str) and note in TRUSTED_LOCAL_ADVISORIES
+
+    trusted = [n for n in model_notes if _is_trusted(n)]
+    untrusted = [n for n in model_notes if not _is_trusted(n)]
+    if _has_text(untrusted):
         messages.append(ADVISORY_CHECK_WORDING)
-    for note in local_notes or []:
-        if note in TRUSTED_LOCAL_ADVISORIES and note not in messages:
+    for note in trusted + list(local_notes or []):
+        if _is_trusted(note) and note not in messages:
             messages.append(note)
     return "  \u2022  ".join(messages)
 
@@ -5241,6 +5341,10 @@ if GUI_AVAILABLE:
         def _detect_models(self):
             self.detect_btn.configure(state="disabled", text="\u2026")
             self.status_label.configure(text="Contacting Ollama\u2026")
+            # Captured on the Tk thread: the surviving root owns the callback
+            # (this dialog may close mid-flight) and the model the user had.
+            owner = self.master
+            original_model = self.ollama_entry.get()
 
             def worker():
                 try:
@@ -5258,14 +5362,19 @@ if GUI_AVAILABLE:
 
                 def _finish():
                     try:
-                        self._finish_detect(names, msg)
+                        if not self.winfo_exists():
+                            return
+                        if names and self.ollama_entry.get() != original_model:
+                            # The user typed a model while we were looking.
+                            self._finish_detect([], "Model selection kept.")
+                        else:
+                            self._finish_detect(names, msg)
                     except tk.TclError:
                         pass
 
                 try:
-                    if self.winfo_exists():
-                        self.after(0, _finish)
-                except tk.TclError:  # window closed during detection
+                    owner.after(0, _finish)
+                except (RuntimeError, tk.TclError):  # closing: nothing to update
                     pass
 
             threading.Thread(target=worker, daemon=True).start()
@@ -5369,13 +5478,21 @@ if GUI_AVAILABLE:
                 )
             try:
                 save_config(self._config)
+            except ConfigWriteError as exc:
+                # An ordinary disk error is not damage: never offer to force.
+                messagebox.showerror("Settings not saved", str(exc))
+                return
             except ConfigError as exc:
                 answer = messagebox.askyesno(
                     "Damaged configuration",
                     str(exc) + "\n\nReplace the damaged file now?",
                 )
                 if answer:
-                    save_config(self._config, force=True)
+                    try:
+                        save_config(self._config, force=True)
+                    except ConfigError as write_exc:
+                        messagebox.showerror("Settings not saved", str(write_exc))
+                        return
                 else:
                     return
             self._on_save(self._config)
@@ -5755,12 +5872,19 @@ if GUI_AVAILABLE:
         def _persist(self):
             try:
                 save_history(self._entries)
+            except HistoryWriteError as exc:
+                # An ordinary disk error is not damage: never offer to force.
+                messagebox.showerror("History not saved", str(exc))
             except HistoryError as exc:
                 answer = messagebox.askyesno(
                     "Damaged history file", str(exc) + "\n\nReplace the damaged file now?",
                 )
                 if answer:
-                    save_history(self._entries, force=True)
+                    try:
+                        backup_history_file()
+                        save_history(self._entries, force=True)
+                    except (OSError, HistoryError):
+                        messagebox.showerror("History not saved", SAVE_FAILED_MESSAGE)
 
 
 # ===========================================================================
@@ -6673,6 +6797,8 @@ if GUI_AVAILABLE:
             self.config_data = config
             self._request_id = 0
             self._speech_request_id = 0
+            self._edit_revision = 0  # v1.80 (M1): real edits, direction, Situation
+            self._last_direction = None
             self._speech_cache = []  # v1.64: recent PCM, Tk thread only, in memory
             self._settings = None
             self._variation_cards = []
@@ -6729,6 +6855,7 @@ if GUI_AVAILABLE:
 
             self._build_toolbar()
             self._build_body()
+            self._last_direction = self.direction_var.get()
             self._restore_register_defaults()
             self._build_status_bar()
             self._bind_shortcuts()
@@ -6932,6 +7059,10 @@ if GUI_AVAILABLE:
             self.input_box = ctk.CTkTextbox(left, wrap="word", font=ctk.CTkFont(size=15))
             self.input_box.grid(row=1, column=0, sticky="nsew", padx=12, pady=4)
             self.input_box.bind("<KeyRelease>", self._on_input_change)
+            # v1.80 (M1): count real edits, including mouse paste and undo,
+            # which KeyRelease misses and which equal-text checks cannot see.
+            self.input_box._textbox.bind(
+                "<<Modified>>", self._sync_edit_revision, add="+")
 
             self.char_label = ctk.CTkLabel(
                 left, text=format_metrics_label(text_metrics("")), text_color="gray70"
@@ -6956,6 +7087,10 @@ if GUI_AVAILABLE:
                 placeholder_text="e.g. texting a close friend, formal work email",
             )
             self.situation_entry.grid(row=0, column=1, sticky="ew")
+            self.situation_entry.bind(
+                "<KeyRelease>", lambda _e: self._bump_edit_revision(), add="+")
+            self.situation_entry.bind(
+                "<<Paste>>", lambda _e: self._bump_edit_revision(), add="+")
             self.situation_preset_var = ctk.StringVar(value=SITUATION_PRESET_PLACEHOLDER)
             self.situation_preset_menu = ctk.CTkOptionMenu(
                 situation_row,
@@ -7347,11 +7482,11 @@ if GUI_AVAILABLE:
             )
             self.speak_main_btn.grid(row=0, column=1, padx=(0, 8))
             self._bind_slow_speak(self.speak_main_btn, lambda: self._current_main)
-            # Stop is always enabled: winsound.PlaySound(None, SND_PURGE) is a
-            # safe no-op when nothing is currently playing, so there is no
-            # extra state to track.
+            # Stop is always enabled: winsound.PlaySound(None, 0) is a safe
+            # no-op when nothing is currently playing. It cancels (v1.80, M2),
+            # not just stops, so a pending synthesis cannot start afterwards.
             ctk.CTkButton(
-                main_buttons, text="Stop", width=70, command=self._stop_speech,
+                main_buttons, text="Stop", width=70, command=self._cancel_speech,
                 fg_color="gray30",
             ).grid(row=0, column=2, padx=(0, 8))
             self.use_as_input_btn = ctk.CTkButton(
@@ -7545,9 +7680,12 @@ if GUI_AVAILABLE:
         def _set_primary_text(self, text):
             """Replace the read-only primary translation textbox contents."""
             self.primary_text.configure(state="normal")
-            self.primary_text.delete("1.0", "end")
-            self.primary_text.insert("1.0", text)
-            self.primary_text.configure(state="disabled")
+            try:
+                self.primary_text.delete("1.0", "end")
+                self.primary_text.insert("1.0", text)
+            finally:
+                # v1.80 (M7): a failed insert must not leave the output editable.
+                self.primary_text.configure(state="disabled")
 
         # --- finishing touch (notes_004) ---------------------------------
 
@@ -8210,7 +8348,42 @@ if GUI_AVAILABLE:
             composed = append_finishing_touch(text, self._current_touch())
             self._copy(self._maybe_french_typography(composed))
 
+        def _bump_edit_revision(self):
+            self._edit_revision += 1
+
+        def _sync_edit_revision(self, _event=None):
+            """Count a real input edit (v1.80, M1) and cancel stale speech (M2).
+
+            The modified flag is set synchronously by every insert and delete,
+            while its <<Modified>> event is only queued, so dispatch and
+            delivery both poll it here instead of waiting for the event.
+            Resetting the flag makes the queued event a no-op.
+            """
+            try:
+                box = self.input_box._textbox
+                if not box.edit_modified():
+                    return
+                box.edit_modified(False)
+            except (tk.TclError, AttributeError):
+                return
+            self._edit_revision += 1
+            self._cancel_speech()
+
+        def _work_changed(self, text, situation, direction, revision) -> bool:
+            """True when the input, Situation or direction moved since dispatch."""
+            self._sync_edit_revision()
+            return (
+                self._input_text() != text
+                or self._situation_text() != situation
+                or (direction is not None and self.direction_var.get() != direction)
+                or (revision is not None and self._edit_revision != revision)
+            )
+
         def _on_toolbar_change(self, _value=None):
+            if self.direction_var.get() != self._last_direction:
+                if self._last_direction is not None:
+                    self._bump_edit_revision()
+                self._last_direction = self.direction_var.get()
             # Mirror the live toolbar selections into the in-memory config so the
             # status line and any snapshot stay consistent. Persistence happens
             # when Settings is saved.
@@ -8426,7 +8599,7 @@ if GUI_AVAILABLE:
                         return
                     if self.winfo_exists():
                         self._refresh_status(state=state)
-                except tk.TclError:  # pragma: no cover - window closed
+                except (RuntimeError, tk.TclError):  # pragma: no cover - closing
                     pass
             try:
                 self.after(0, _apply)
@@ -8502,9 +8675,8 @@ if GUI_AVAILABLE:
                         pass
 
                 try:
-                    if self.winfo_exists():
-                        self.after(0, _deliver_safe)
-                except tk.TclError:  # pragma: no cover - window closed
+                    self.after(0, _deliver_safe)
+                except (RuntimeError, tk.TclError):  # pragma: no cover - closing
                     pass
 
             threading.Thread(target=worker, daemon=True).start()
@@ -9159,12 +9331,18 @@ if GUI_AVAILABLE:
             self.translate_btn.configure(state="normal", text="Translate")
             self.correct_btn.configure(state="normal", text="Correct English")
             self.reply_btn.configure(state="normal")
+            # v1.80 (M7): text for widgets is a string before it is touched, so
+            # a null in a hand-edited file cannot leave a half-reopened view.
+            source_text = entry.get("source_text")
+            source_text = source_text if isinstance(source_text, str) else ""
+            situation_text = entry.get("situation")
+            situation_text = situation_text if isinstance(situation_text, str) else ""
             self.input_box.delete("1.0", "end")
-            self.input_box.insert("1.0", entry.get("source_text", ""))
+            self.input_box.insert("1.0", source_text)
             self.situation_entry.delete(0, "end")
-            self.situation_entry.insert(0, entry.get("situation", ""))
-            self._result_source_text = entry.get("source_text", "")
-            self._result_situation = entry.get("situation", "")
+            self.situation_entry.insert(0, situation_text)
+            self._result_source_text = source_text
+            self._result_situation = situation_text
             self._on_input_change()
             self.advisory.grid_remove()
             self._reset_finishing_touches()
@@ -9220,6 +9398,7 @@ if GUI_AVAILABLE:
                 self._new_speech_cancel()
                 if preserve_pitch and rate_factor < SPEECH_RATE_NORMAL:
                     # WSOLA takes ~230 ms per 3 s: never on the Tk thread.
+                    # The low-level stop only, so this replay keeps its own id.
                     self._stop_speech()
                     self._refresh_status(state="Speaking slowly…")
 
@@ -9228,21 +9407,33 @@ if GUI_AVAILABLE:
                             wav = build_speech_wav_bytes(
                                 cached, rate_factor, preserve_pitch=True,
                             )
+                            callback = lambda: self._play_if_current(
+                                replay_id, wav, "Speaking again.")
                         except Exception:  # pragma: no cover - defensive
-                            return
+                            # Through the same guarded delivery as a failed
+                            # synthesis, which also resets the status line.
+                            callback = lambda: self._deliver_speech(
+                                replay_id,
+                                ("error", "Could not prepare the audio."),
+                                cache_key, rate_factor)
+
+                        def _safe():
+                            try:
+                                callback()
+                            except tk.TclError:  # pragma: no cover - closed
+                                pass
+
                         try:
-                            if self.winfo_exists():
-                                self.after(0, lambda: self._play_if_current(
-                                    replay_id, wav, "Speaking again."))
-                        except tk.TclError:  # pragma: no cover - window closed
+                            self.after(0, _safe)
+                        except (RuntimeError, tk.TclError):  # pragma: no cover
                             pass
 
                     threading.Thread(target=_replay_worker, daemon=True).start()
                 else:
-                    self._play_wav_bytes(
+                    if self._play_wav_bytes(
                         build_speech_wav_bytes(cached, rate_factor, False)
-                    )
-                    self._refresh_status(state="Speaking again.")
+                    ):
+                        self._refresh_status(state="Speaking again.")
                 return
             if not snapshot.get("elevenlabs_api_key"):
                 self.advisory.configure(
@@ -9310,9 +9501,8 @@ if GUI_AVAILABLE:
                         pass
 
                 try:
-                    if self.winfo_exists():
-                        self.after(0, _deliver_safe)
-                except tk.TclError:  # pragma: no cover - window closed
+                    self.after(0, _deliver_safe)
+                except (RuntimeError, tk.TclError):  # pragma: no cover - closing
                     pass
 
             threading.Thread(target=worker, daemon=True).start()
@@ -9325,6 +9515,7 @@ if GUI_AVAILABLE:
             if kind == "error":
                 self.advisory.configure(text=data)
                 self.advisory.grid()
+                self._refresh_status()  # drop "Speaking slowly…" and the like
                 return
             if isinstance(data, tuple):
                 pcm, wav = data
@@ -9339,14 +9530,29 @@ if GUI_AVAILABLE:
             """Play WAV built on a worker unless a newer request superseded it."""
             if result_is_stale(speech_request_id, self._speech_request_id):
                 return
-            self._play_wav_bytes(wav_bytes)
-            self._refresh_status(state=status_text)
+            if self._play_wav_bytes(wav_bytes):
+                self._refresh_status(state=status_text)
+            else:
+                self._refresh_status()
+
+        def _cancel_speech(self):
+            """User-level cancel (v1.80, M2): supersede pending speech too.
+
+            Stop, an input edit, an accepted translation start and a replaced
+            result all land here. The low-level _stop_speech stays inside
+            playback and the cached-stretch setup, which must not invalidate
+            their own ids.
+            """
+            self._speech_request_id += 1
+            self._new_speech_cancel()
+            self._stop_speech()
+            self._cleanup_tts_file()
 
         def _stop_speech(self):
             """Stop any in-progress playback. Best-effort; safe if none plays."""
             try:
                 import winsound
-                winsound.PlaySound(None, winsound.SND_PURGE)
+                winsound.PlaySound(None, 0)
             except Exception:  # pragma: no cover - non-Windows / no audio device
                 pass
 
@@ -9354,37 +9560,79 @@ if GUI_AVAILABLE:
             """Remove Plume's temporary TTS file if one is currently tracked.
 
             If the file is still locked (Windows can briefly hold the
-            handle for a beat after SND_PURGE), the path is kept rather
-            than forgotten, so the next Speak/Clear/close gets another
-            chance to remove it instead of leaking it permanently in
-            %TEMP% (M6).
+            handle for a beat after the stop), the path is kept rather
+            than forgotten (M6), and removal is retried on the Tk thread
+            for a short while, only while the tracked path still matches.
             """
-            if not self._tts_temp_path:
+            path = self._tts_temp_path
+            if not path:
                 return
             try:
-                os.remove(self._tts_temp_path)
+                os.remove(path)
+            except FileNotFoundError:
+                pass
             except OSError:
+                self._retry_tts_cleanup(path)
                 return
-            self._tts_temp_path = None
+            if self._tts_temp_path == path:
+                self._tts_temp_path = None
 
-        def _play_wav_bytes(self, wav_bytes):
+        def _retry_tts_cleanup(self, path, attempts=6):
+            def retry(left=attempts):
+                if self._tts_temp_path != path:
+                    return  # replaced or already removed: not ours any more
+                try:
+                    os.remove(path)
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    if left > 1:
+                        try:
+                            self.after(400, lambda: retry(left - 1))
+                        except (RuntimeError, tk.TclError):  # pragma: no cover
+                            pass
+                    return
+                if self._tts_temp_path == path:
+                    self._tts_temp_path = None
+
+            try:
+                self.after(400, retry)
+            except (RuntimeError, tk.TclError):  # pragma: no cover - closing
+                pass
+
+        def _play_wav_bytes(self, wav_bytes) -> bool:
+            """Play *wav_bytes*; True only if playback actually started (v1.80)."""
             try:
                 import winsound
             except Exception:  # pragma: no cover - non-Windows
                 self.advisory.configure(text="Audio playback is not available on this device.")
                 self.advisory.grid()
-                return
+                return False
             self._stop_speech()
             self._cleanup_tts_file()
+            if self._tts_temp_path:
+                # A locked file survived cleanup: never overwrite the tracked
+                # path (that would leak the old file); ask for another go.
+                self.advisory.configure(text="Audio is still closing. Try again.")
+                self.advisory.grid()
+                return False
             try:
                 fd, path = tempfile.mkstemp(suffix=".wav", prefix="plume_tts_")
-                with os.fdopen(fd, "wb") as fh:
+                self._tts_temp_path = path  # tracked before any write can fail
+                try:
+                    stream = os.fdopen(fd, "wb")
+                except BaseException:
+                    os.close(fd)  # an open descriptor would lock the file
+                    raise
+                with stream as fh:
                     fh.write(wav_bytes)
-                self._tts_temp_path = path
                 winsound.PlaySound(path, winsound.SND_FILENAME | winsound.SND_ASYNC)
-            except OSError:
-                self.advisory.configure(text="Could not play the audio on this device.")
+            except (OSError, RuntimeError):
+                self._cleanup_tts_file()
+                self.advisory.configure(text="Could not play the audio.")
                 self.advisory.grid()
+                return False
+            return True
 
         def _open_settings(self):
             # Reuse a single Settings window rather than stacking new ones.
@@ -9599,6 +9847,9 @@ if GUI_AVAILABLE:
                 self._clear_quick_followup()
                 return
 
+            situation = self._situation_text()
+            self._sync_edit_revision()
+            edit_revision = self._edit_revision
             snapshot = dict(self.config_data)
             snapshot["default_direction"] = self.direction_var.get()
             snapshot["default_french_formality"] = self.formality_var.get()
@@ -9630,6 +9881,7 @@ if GUI_AVAILABLE:
 
             self._request_id += 1
             rid = self._request_id
+            self._cancel_speech()  # v1.80 (M2): an accepted start ends old speech
             snapshot["_on_retry_detail"] = (
                 lambda n, m, reason, wait, _rid=rid: self._schedule_status(
                     format_retry_status(
@@ -9658,19 +9910,22 @@ if GUI_AVAILABLE:
 
                 def _deliver_safe():
                     try:
-                        self._deliver_correction(rid, text, payload)
+                        self._deliver_correction(
+                            rid, text, payload, situation=situation,
+                            direction=snapshot["default_direction"],
+                            revision=edit_revision)
                     except tk.TclError:  # pragma: no cover - window closed
                         pass
 
                 try:
-                    if self.winfo_exists():
-                        self.after(0, _deliver_safe)
-                except tk.TclError:  # pragma: no cover - window closed
+                    self.after(0, _deliver_safe)
+                except (RuntimeError, tk.TclError):  # pragma: no cover - closing
                     pass
 
             threading.Thread(target=worker, daemon=True).start()
 
-        def _deliver_correction(self, rid, snap_text, payload):
+        def _deliver_correction(self, rid, snap_text, payload, situation=None,
+                                direction=None, revision=None):
             try:
                 if not self.winfo_exists():
                     return
@@ -9686,6 +9941,17 @@ if GUI_AVAILABLE:
             # failed correction doesn't leave it dead until the next
             # successful translate (M4).
             self.use_as_input_btn.configure(state="normal" if self._current_main else "disabled")
+            # v1.80 (M1): changed work gets neither the result nor its error,
+            # and no late warning. The id check above stays first so an old
+            # worker can never unlock newer controls.
+            if self._work_changed(
+                snap_text,
+                self._situation_text() if situation is None else situation,
+                direction, revision,
+            ):
+                self._clear_quick_followup()
+                self._refresh_status(state="ready")
+                return
             kind, data = payload
             if kind == "error":
                 self.advisory.configure(text=data)
@@ -9698,17 +9964,6 @@ if GUI_AVAILABLE:
                 # unrelated manual Translate.
                 self._clear_quick_followup()
                 return
-            if self._input_text() != snap_text:
-                self.advisory.configure(
-                    text="Corrected for an earlier message. Your input has "
-                         "changed since this correction was requested; it "
-                         "was not applied."
-                )
-                self.advisory.grid()
-                self._refresh_status(state="ready")
-                self._clear_quick_followup()
-                return
-
             corrected = data.get("corrected_text", "")
             self.input_box.delete("1.0", "end")
             self.input_box.insert("1.0", corrected)
@@ -9769,6 +10024,8 @@ if GUI_AVAILABLE:
                 return
 
             # Snapshot config + input so later Settings changes do not affect this run.
+            self._sync_edit_revision()
+            edit_revision = self._edit_revision
             snapshot = dict(self.config_data)
             snapshot["default_direction"] = self.direction_var.get()
             snapshot["default_french_formality"] = self.formality_var.get()
@@ -9814,6 +10071,7 @@ if GUI_AVAILABLE:
 
             self._request_id += 1
             rid = self._request_id
+            self._cancel_speech()  # v1.80 (M2): an accepted start ends old speech
             snapshot["_on_retry_detail"] = (
                 lambda n, m, reason, wait, _rid=rid: self._schedule_status(
                     format_retry_status(
@@ -9845,21 +10103,21 @@ if GUI_AVAILABLE:
                     try:
                         self._deliver(rid, text, situation, payload,
                                       correction_notes,
-                                      snapshot["default_direction"])
+                                      snapshot["default_direction"],
+                                      edit_revision)
                     except tk.TclError:  # pragma: no cover - window closed
                         pass
 
-                # Do not schedule against a destroyed window.
+                # Registration can fail while the main loop is shutting down.
                 try:
-                    if self.winfo_exists():
-                        self.after(0, _deliver_safe)
-                except tk.TclError:  # pragma: no cover - window closed
+                    self.after(0, _deliver_safe)
+                except (RuntimeError, tk.TclError):  # pragma: no cover - closing
                     pass
 
             threading.Thread(target=worker, daemon=True).start()
 
         def _deliver(self, rid, snap_text, situation, payload,
-                     correction_notes=None, direction=None):
+                     correction_notes=None, direction=None, revision=None):
             # The window may have been destroyed between scheduling and running.
             try:
                 if not self.winfo_exists():
@@ -9874,6 +10132,14 @@ if GUI_AVAILABLE:
             self.correct_btn.configure(state="normal", text="Correct English")
             self.reply_btn.configure(state="normal")
             self.use_as_input_btn.configure(state="normal" if self._current_main else "disabled")
+
+            # v1.80 (M1): work that changed since dispatch (text, Situation,
+            # direction, or an edit and its undo) is dropped, success or
+            # failure, before anything is rendered, saved or shown.
+            if self._work_changed(snap_text, situation, direction, revision):
+                self._clear_quick_followup()
+                self._refresh_status(state="ready")
+                return
 
             kind, data = payload
             if kind == "error":
@@ -10019,8 +10285,8 @@ if GUI_AVAILABLE:
         def _render_result(self, result):
             # A new result replaces what's on screen; any audio still
             # reading the previous one aloud must not keep playing over it
-            # (M7). _clear_results already does this for the Clear path.
-            self._stop_speech()
+            # (M7), and any pending synthesis must not start (v1.80, M2).
+            self._cancel_speech()
             # A touch belongs to the result it was chosen for (v1.71).
             self._reset_finishing_touches()
             self._current_main = result["main_translation"]
