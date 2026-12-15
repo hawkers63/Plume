@@ -108,7 +108,7 @@ except Exception:  # pragma: no cover
 # ===========================================================================
 
 APP_NAME = "Plume"
-APP_VERSION = "1.79"
+APP_VERSION = "1.80"
 APP_TITLE = "Plume \u2014 French \u2194 English conversation helper"
 # Ensure this release metadata aligns with COPYRIGHT and LICENSE.
 APP_COPYRIGHT = (
@@ -1432,6 +1432,45 @@ CONSENT_INVALID_MESSAGE = (
 )
 
 
+def _reject_json_constant(value):
+    raise ValueError("Invalid JSON number")
+
+
+def _reject_json_float(text):
+    number = float(text)
+    if not math.isfinite(number):
+        raise ValueError("Invalid JSON number")
+    return number
+
+
+def _reject_duplicate_fields(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Repeated JSON field")
+        result[key] = value
+    return result
+
+
+# v1.80 (notes_032 N1): one decoder for model replies, disk files and the
+# damaged-file guards: no NaN or Infinity (including 1e999) and no repeated
+# object member, where Python would silently keep the last. Handlers catch
+# RecursionError (deep nesting) with ValueError; messages never carry payload.
+_STRICT_JSON = {
+    "parse_constant": _reject_json_constant,
+    "parse_float": _reject_json_float,
+    "object_pairs_hook": _reject_duplicate_fields,
+}
+
+
+def strict_json_loads(text):
+    return json.loads(text, **_STRICT_JSON)
+
+
+def strict_json_load(handle):
+    return json.load(handle, **_STRICT_JSON)
+
+
 def _consent_types_invalid(data) -> bool:
     return any(key in data and type(data[key]) is not bool for key in _CONSENT_KEYS)
 
@@ -1442,7 +1481,7 @@ def _is_existing_file_malformed(path: str, expected_type=dict) -> bool:
         return False
     try:
         with open(path, "r", encoding="utf-8") as fh:
-            data = json.load(fh)
+            data = strict_json_load(fh)
     except (OSError, ValueError, RecursionError):
         return True
     if not isinstance(data, expected_type):
@@ -1464,8 +1503,8 @@ def load_config():
         return config, None
     try:
         with open(path, "r", encoding="utf-8") as fh:
-            data = json.load(fh)
-    except (OSError, ValueError) as exc:
+            data = strict_json_load(fh)
+    except (OSError, ValueError, RecursionError) as exc:
         return config, "The configuration file could not be read ({}).".format(
             exc.__class__.__name__
         )
@@ -1972,7 +2011,7 @@ def load_history() -> list:
         return []
     try:
         with open(path, "r", encoding="utf-8") as fh:
-            data = json.load(fh)
+            data = strict_json_load(fh)
     except (OSError, ValueError, RecursionError):
         return []
     if not isinstance(data, list):
@@ -2028,7 +2067,7 @@ def load_history_strict() -> list:
         return []
     try:
         with open(path, "r", encoding="utf-8") as fh:
-            data = json.load(fh)
+            data = strict_json_load(fh)
     except (OSError, ValueError, RecursionError):
         raise HistoryError(HISTORY_REPAIR_MESSAGE)
     if not isinstance(data, list):
@@ -2065,7 +2104,7 @@ def recover_history_entries() -> list:
     path = history_path()
     try:
         with open(path, "r", encoding="utf-8") as fh:
-            data = json.load(fh)
+            data = strict_json_load(fh)
     except (OSError, ValueError, RecursionError):
         return []
     if not isinstance(data, list):
@@ -3560,8 +3599,8 @@ def parse_translation_result(raw, forced_direction=DIR_AUTO) -> dict:
 
     text = _strip_code_fence(raw)
     try:
-        data = json.loads(text)
-    except ValueError:
+        data = strict_json_loads(text)
+    except (ValueError, RecursionError):
         raise TranslationValidationError(
             "The model did not return valid JSON. Please try again."
         )
@@ -3711,8 +3750,8 @@ def parse_correction_result(raw) -> dict:
         raise TranslationValidationError("The model returned an empty response.")
     text = _strip_code_fence(raw)
     try:
-        data = json.loads(text)
-    except ValueError:
+        data = strict_json_loads(text)
+    except (ValueError, RecursionError):
         raise TranslationValidationError(
             "The model did not return valid JSON. Please try again."
         )
@@ -3976,8 +4015,8 @@ def _http_post_json(url, payload, headers, timeout, service_name="backend",
             or "The translation backend did not respond in time. Please try again."
         )
     try:
-        return json.loads(body)
-    except ValueError:
+        return strict_json_loads(body)
+    except (ValueError, RecursionError):
         raise BackendError("The backend returned a response that could not be read.")
 
 
@@ -4118,12 +4157,12 @@ def list_ollama_models(base_url=OLLAMA_BASE_URL):
     request = urllib.request.Request(url, method="GET")
     try:
         with urllib.request.urlopen(request, timeout=15) as response:
-            data = json.loads(response.read().decode("utf-8"))
+            data = strict_json_loads(response.read().decode("utf-8"))
     except urllib.error.URLError:
         raise BackendError(
             "Could not reach Ollama on {}. Is it running?".format(base_url)
         )
-    except (ValueError, OSError):
+    except (ValueError, OSError, RecursionError):
         raise BackendError("Ollama returned a model list that could not be read.")
     if not isinstance(data, dict):
         raise BackendError("Ollama returned a model list that could not be read.")
@@ -7466,6 +7505,9 @@ if GUI_AVAILABLE:
             self._apply_signoff_drawer(bool(self.config_data.get("show_signoff_drawer")))
             self._refresh_texting_chips_state()
 
+            # v1.80: Speak, Stop and Use as input are sized to their labels
+            # (64/54/96), not 100/70/110, so "Copy main translation" (about
+            # 146 px of text) is no longer clipped at the 1000x600 floor.
             main_buttons = ctk.CTkFrame(self.primary_card, fg_color="transparent")
             main_buttons.grid(row=5, column=0, sticky="ew", padx=12, pady=(4, 12))
             main_buttons.grid_columnconfigure(0, weight=1)
@@ -7476,7 +7518,7 @@ if GUI_AVAILABLE:
             )
             self.copy_main_btn.grid(row=0, column=0, sticky="ew", padx=(0, 8))
             self.speak_main_btn = ctk.CTkButton(
-                main_buttons, text="Speak", width=100,
+                main_buttons, text="Speak", width=64,
                 command=lambda: self._speak(self._current_main),
                 state="disabled",
             )
@@ -7486,11 +7528,11 @@ if GUI_AVAILABLE:
             # no-op when nothing is currently playing. It cancels (v1.80, M2),
             # not just stops, so a pending synthesis cannot start afterwards.
             ctk.CTkButton(
-                main_buttons, text="Stop", width=70, command=self._cancel_speech,
+                main_buttons, text="Stop", width=54, command=self._cancel_speech,
                 fg_color="gray30",
             ).grid(row=0, column=2, padx=(0, 8))
             self.use_as_input_btn = ctk.CTkButton(
-                main_buttons, text="Use as input", width=110,
+                main_buttons, text="Use as input", width=96,
                 command=self._use_main_as_input,
                 state="disabled",
             )

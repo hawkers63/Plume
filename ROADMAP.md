@@ -11,7 +11,7 @@ protection; changes reviewed and pushed manually per `AGENTS.md` (no auto-push).
 
 ---
 
-**Current version:** `v1.79` (Slower speech keeps its pitch; built, awaiting push). Every release from notes_031 is now built (audited against `plume.py` v1.73).
+**Current version:** `v1.80` (Bug-hunt fixes from notes_032; built, awaiting push). `v1.79` (Slower speech keeps its pitch) is released. Every release from notes_031 is now built (audited against `plume.py` v1.73).
 
 > **Archive:** Full release specs (`v1.1` through `v1.72`; the v1.73 section stays below in this file) and sequencing notes live verbatim in [`ROADMAP_ARCHIVE.md`](ROADMAP_ARCHIVE.md).
 
@@ -61,6 +61,14 @@ not drop-ins; each release below lists the corrections they need.
   **Correction:** `pcm_to_wav_bytes` is locked, so the odd-byte/frame-alignment trim
   goes in `build_speech_wav_bytes`, not there. Update `speech_rate_note` (v1.72) so the
   pitch caveat disappears when preservation is on.
+
+- **v1.80 — Bug-hunt fixes (notes_032).** *Built* in three commits. Critical C1–C3
+  (genuine-boolean consent, fixed advisory and status wording, strict history
+  mutations with backed-up repair); moderate M1–M7 (stale delivery, speech
+  cancellation, temp-audio handling, shutdown races, placeholder integrity,
+  shared atomic writer, null-safe history); N1 strict JSON; the "Copy main
+  translation" clip at 1000x600. Not done: an inter-process lock for two
+  simultaneous instances, and the optional SimpleQueue for worker callbacks.
 
 Each release: smallest safe edit, headless tests in
 `tests/test_translator_logic.py`, `python -m unittest discover -s tests -v`,

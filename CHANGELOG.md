@@ -12,6 +12,13 @@ This file was started on 22 November 2026 from the git commit subjects on
 
 ## [Unreleased]
 
+## [1.80] - 2026-12-15
+
+- Bug-hunt fixes from the v1.79 audit (notes_032). Critical: consent and history storage load as on only from a genuine JSON `true` (anything else leaves them off and the file counts as damaged); model prose and configured model names no longer reach advisories or the status line (fixed messages and category notes instead); starred history rows survive missing alternatives, and every automatic save, Favourite and History change reads the file strictly, refuses ambiguous files and offers a backed-up repair.
+- Moderate: results for work that changed while a request was running (text, Situation, direction, or an edit and its undo) are dropped, success or failure; Stop and edits cancel pending speech; no overwritten or leaked temporary audio file, and failed playback is reported; dialog callbacks survive window shutdown, and Detect keeps a model you edited; protected-item markers are reserved, restored outer-first and checked per output; one shared atomic JSON writer (unique temp file, fsync, no NaN) with write failures kept apart from damage; a null in a history entry no longer breaks reopening.
+- Minor: model replies, config and history files share one strict JSON decoder (no NaN, Infinity or repeated fields; deep nesting is handled). "Copy main translation" is no longer clipped at 1000x600 because Speak, Stop and Use as input are sized to their labels.
+- Known limitation: two Plume instances can still lose each other's update (no inter-process lock); each write is atomic and uses its own temporary file.
+
 ## [1.79] - 2026-12-15
 
 - Slower speech keeps its pitch: opt-in Settings checkbox "Preserve voice pitch during slow playback" (`preserve_speech_pitch`, off by default) time-stretches the audio with a pure standard-library WSOLA stretcher (`time_stretch_pcm16`, `build_speech_wav_bytes`) and keeps the 16,000 Hz frame rate. Off, playback is exactly as in v1.78. Shift+Click on Speak, Speak source or an alternative's Speak plays that phrase once at 0.75× without changing the saved rate. Stretching runs on a worker thread for fresh and cached audio; the pitch note is hidden when preservation is on. Phrasebook footnote now wraps inside its 460 px minimum width.

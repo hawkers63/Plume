@@ -6763,7 +6763,7 @@ class TestPitchPreservingSpeechWiring(_SourceGuards, unittest.TestCase):
         self.assertIn('preserve_pitch=bool(self.config_data.get("preserve_speech_pitch"))', body)
 
     def test_app_version(self):
-        self.assertEqual(plume.APP_VERSION, "1.79")
+        self.assertEqual(plume.APP_VERSION, "1.80")
 
 
 class _TempFiles:
@@ -7105,7 +7105,7 @@ class TestSpeechCancellationV180(unittest.TestCase):
 
     def test_stop_button_and_result_replacement_cancel(self):
         src = _read_plume_source()
-        self.assertIn('text="Stop", width=70, command=self._cancel_speech', src)
+        self.assertIn('text="Stop", width=54, command=self._cancel_speech', src)
         body = src[src.index("def _render_result"):src.index("self._reset_finishing_touches()",
                                                              src.index("def _render_result"))]
         self.assertIn("self._cancel_speech()", body)
@@ -7486,6 +7486,106 @@ class TestAtomicWritersV180(_TempFiles, unittest.TestCase):
             plume.PlumeApp._set_primary_text(app, "text")
         self.assertEqual(
             app.primary_text.configure.call_args_list[-1], mock.call(state="disabled"))
+
+
+class TestStrictJsonV180(_TempFiles, unittest.TestCase):
+    """notes_032 N1: one strict decoder for replies and files."""
+
+    DEEP = "[" * 200000 + "]" * 200000
+
+    def test_decoder_refuses_non_finite_numbers_and_repeated_fields(self):
+        for text in ('{"a": NaN}', '{"a": Infinity}', '{"a": -Infinity}',
+                     '{"a": 1e999}', '{"a": 1, "a": 2}',
+                     '{"x": {"b": 1, "b": 2}}'):
+            with self.assertRaises(ValueError, msg=text):
+                plume.strict_json_loads(text)
+        self.assertEqual(plume.strict_json_loads('{"a": [1.5, {"b": null}]}'),
+                         {"a": [1.5, {"b": None}]})
+
+    def test_model_reply_with_extras_is_rejected_independently_of_the_payload(self):
+        good = valid_result()
+        nan = as_json(good)[:-1] + ', "extra": NaN}'
+        dup = as_json(good)[:-1] + ', "main_translation": "other"}'
+        for raw in (nan, dup, self.DEEP):
+            with self.assertRaises(plume.TranslationValidationError) as ctx:
+                plume.parse_translation_result(raw)
+            self.assertEqual(str(ctx.exception),
+                             "The model did not return valid JSON. Please try again.")
+        plume.parse_translation_result(as_json(good))  # control
+
+    def test_correction_reply_uses_the_same_decoder(self):
+        for raw in ('{"corrected_text": "a", "corrected_text": "b"}',
+                    '{"corrected_text": "a", "changes_made": NaN}', self.DEEP):
+            with self.assertRaises(plume.TranslationValidationError):
+                plume.parse_correction_result(raw)
+
+    def test_backend_body_and_model_list_are_strict(self):
+        class Body:
+            def __init__(self, data):
+                self.data = data
+
+            def read(self):
+                return self.data
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+        for data in (b'{"models": [], "models": []}', b'{"models": NaN}',
+                     self.DEEP.encode()):
+            with mock.patch.object(plume.urllib.request, "urlopen",
+                                   return_value=Body(data)):
+                with self.assertRaises(plume.BackendError):
+                    plume.list_ollama_models()
+        with mock.patch.object(plume.urllib.request, "urlopen",
+                               return_value=Body(b'{"models": [{"name": "m1"}]}')):
+            self.assertEqual(plume.list_ollama_models(), ["m1"])
+
+    def test_config_reads_and_the_guard_use_it(self):
+        for text in ('{"backend": "ollama", "backend": "anthropic"}',
+                     '{"speech_rate": NaN}', self.DEEP):
+            self.write(self.cfg, text)
+            config, error = plume.load_config()
+            self.assertIsNotNone(error, msg=text[:30])
+            self.assertEqual(config["backend"], plume.DEFAULT_CONFIG["backend"])
+            self.assertTrue(plume._is_existing_file_malformed(self.cfg))
+            before = self.read_bytes(self.cfg)
+            with self.assertRaises(plume.ConfigError):
+                plume.save_config(dict(plume.DEFAULT_CONFIG))
+            self.assertEqual(self.read_bytes(self.cfg), before)
+
+    def test_history_reads_and_the_guard_use_it(self):
+        for text in ('[{"id": "a", "id": "b"}]', '[{"id": "a", "n": Infinity}]', self.DEEP):
+            self.write(self.hist, text)
+            self.assertEqual(plume.load_history(), [])
+            with self.assertRaises(plume.HistoryError):
+                plume.load_history_strict()
+            self.assertEqual(plume.recover_history_entries(), [])
+            self.assertTrue(plume._is_existing_file_malformed(self.hist, expected_type=list))
+
+    def test_valid_existing_files_still_load(self):
+        root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+        with open(os.path.join(root, "plume_config.example.json"), "rb") as fh:
+            self.write(self.cfg, fh.read().decode("utf-8"))
+        config, error = plume.load_config()
+        self.assertIsNone(error)
+        self.assertEqual(config["backend"], plume.DEFAULT_CONFIG["backend"])
+        plume.save_config(config)  # a round trip stays loadable
+        self.assertIsNone(plume.load_config()[1])
+        plume.save_history([_hist_row("a", favourite=True), _hist_row("b")])
+        self.assertEqual([e["id"] for e in plume.load_history_strict()], ["a", "b"])
+
+
+class TestCopyMainLayoutV180(_SourceGuards, unittest.TestCase):
+    """The primary button row leaves room for its widest label at 1000x600."""
+
+    def test_fixed_buttons_are_sized_to_their_labels(self):
+        src = _read_plume_source()
+        self.assertIn('text="Speak", width=64,', src)
+        self.assertIn('text="Stop", width=54,', src)
+        self.assertIn('text="Use as input", width=96,', src)
+        self.assertNotIn('main_buttons, text="Speak", width=100', src)
 
 
 if __name__ == "__main__":
