@@ -37,6 +37,7 @@ from __future__ import annotations
 import array
 import ctypes
 import difflib
+import hashlib
 import html
 import http.client
 import io
@@ -46,6 +47,7 @@ import operator
 import os
 import re
 import secrets
+import shutil
 import ssl
 import sys
 import tempfile
@@ -1374,6 +1376,24 @@ def coerce_positive_int(value, default: int) -> int:
     return number if number > 0 else default
 
 
+def _coerce_bool(value, default: bool) -> bool:
+    """A genuine JSON boolean, else the declared *default* (v1.80, notes_032 C1)."""
+    return value if isinstance(value, bool) else default
+
+
+# Consent and local-storage flags must be genuine JSON booleans: "false" is a
+# non-empty string and bool("false") is True, which would switch consent on.
+_CONSENT_KEYS = ("privacy_ack", "elevenlabs_privacy_ack", "save_local_history")
+CONSENT_INVALID_MESSAGE = (
+    "The privacy settings in the configuration file are invalid. Consent and "
+    "history storage were left off."
+)
+
+
+def _consent_types_invalid(data) -> bool:
+    return any(key in data and type(data[key]) is not bool for key in _CONSENT_KEYS)
+
+
 def _is_existing_file_malformed(path: str, expected_type=dict) -> bool:
     """True if a file exists at *path* but does not parse as *expected_type*."""
     if not os.path.exists(path):
@@ -1381,9 +1401,11 @@ def _is_existing_file_malformed(path: str, expected_type=dict) -> bool:
     try:
         with open(path, "r", encoding="utf-8") as fh:
             data = json.load(fh)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return True
-    return not isinstance(data, expected_type)
+    if not isinstance(data, expected_type):
+        return True
+    return isinstance(data, dict) and _consent_types_invalid(data)
 
 
 def load_config():
@@ -1410,6 +1432,10 @@ def load_config():
     for key, value in data.items():
         if key in DEFAULT_CONFIG:
             config[key] = value
+    consent_invalid = _consent_types_invalid(data)
+    if consent_invalid:
+        for key in _CONSENT_KEYS:
+            config[key] = False
 
     # Harden types: a hand-edited file may hold the wrong kind of value. Unknown
     # keys were already ignored above; here we coerce known ones so the UI thread
@@ -1426,7 +1452,7 @@ def load_config():
         config.get("default_french_speaker_gender"), FRENCH_GENDERS, GENDER_FEMININE)
     config["default_french_recipient_gender"] = _coerce_choice(
         config.get("default_french_recipient_gender"), FRENCH_GENDERS, GENDER_FEMININE)
-    config["protect_placeholders"] = bool(config.get("protect_placeholders"))
+    config["protect_placeholders"] = _coerce_bool(config.get("protect_placeholders"), DEFAULT_CONFIG["protect_placeholders"])
     config["keep_as_is_terms"] = normalise_keep_as_is_terms(
         config.get("keep_as_is_terms")
     )
@@ -1437,21 +1463,20 @@ def load_config():
         config.get("conversation_presets")
     )
     config["phrasebooks"] = normalise_phrasebooks(config.get("phrasebooks"))
-    config["privacy_ack"] = bool(config.get("privacy_ack"))
-    config["save_local_history"] = bool(config.get("save_local_history"))
+    # C1 (notes_032): consent and history storage turn on only from a genuine
+    # JSON true. Any other type was already refused above and left them off.
     config["max_input_chars"] = coerce_positive_int(
         config.get("max_input_chars"), DEFAULT_MAX_INPUT_CHARS
     )
     config["elevenlabs_voice_id"] = (
         str(config.get("elevenlabs_voice_id") or "").strip() or DEFAULT_ELEVENLABS_VOICE_ID
     )
-    config["elevenlabs_privacy_ack"] = bool(config.get("elevenlabs_privacy_ack"))
-    config["always_on_top"] = bool(config.get("always_on_top"))
-    config["launch_at_sign_in"] = bool(config.get("launch_at_sign_in"))
-    config["start_minimised_to_tray"] = bool(config.get("start_minimised_to_tray"))
-    config["close_to_tray"] = bool(config.get("close_to_tray"))
-    config["restore_hotkey"] = bool(config.get("restore_hotkey"))
-    config["send_to_shortcut"] = bool(config.get("send_to_shortcut"))
+    config["always_on_top"] = _coerce_bool(config.get("always_on_top"), DEFAULT_CONFIG["always_on_top"])
+    config["launch_at_sign_in"] = _coerce_bool(config.get("launch_at_sign_in"), DEFAULT_CONFIG["launch_at_sign_in"])
+    config["start_minimised_to_tray"] = _coerce_bool(config.get("start_minimised_to_tray"), DEFAULT_CONFIG["start_minimised_to_tray"])
+    config["close_to_tray"] = _coerce_bool(config.get("close_to_tray"), DEFAULT_CONFIG["close_to_tray"])
+    config["restore_hotkey"] = _coerce_bool(config.get("restore_hotkey"), DEFAULT_CONFIG["restore_hotkey"])
+    config["send_to_shortcut"] = _coerce_bool(config.get("send_to_shortcut"), DEFAULT_CONFIG["send_to_shortcut"])
     config["user_situation_presets"] = normalise_user_situations(
         config.get("user_situation_presets")
     )
@@ -1459,15 +1484,19 @@ def load_config():
     config["default_writing_profile"] = normalise_writing_profile(
         config.get("default_writing_profile")
     )
-    config["french_typography"] = bool(config.get("french_typography"))
-    config["fallback_to_ollama"] = bool(config.get("fallback_to_ollama"))
-    config["lowercase_output"] = bool(config.get("lowercase_output"))
+    config["french_typography"] = _coerce_bool(config.get("french_typography"), DEFAULT_CONFIG["french_typography"])
+    config["fallback_to_ollama"] = _coerce_bool(config.get("fallback_to_ollama"), DEFAULT_CONFIG["fallback_to_ollama"])
+    config["lowercase_output"] = _coerce_bool(config.get("lowercase_output"), DEFAULT_CONFIG["lowercase_output"])
     config["speech_rate"] = normalise_speech_rate(config.get("speech_rate"))
-    config["show_signoff_drawer"] = bool(config.get("show_signoff_drawer"))
-    config["preserve_speech_pitch"] = bool(config.get("preserve_speech_pitch"))
-    config["quick_translate_quiet"] = bool(config.get("quick_translate_quiet"))
-    config["quick_translate_hotkey"] = bool(config.get("quick_translate_hotkey"))
+    config["show_signoff_drawer"] = _coerce_bool(config.get("show_signoff_drawer"), DEFAULT_CONFIG["show_signoff_drawer"])
+    config["preserve_speech_pitch"] = _coerce_bool(config.get("preserve_speech_pitch"), DEFAULT_CONFIG["preserve_speech_pitch"])
+    config["quick_translate_quiet"] = _coerce_bool(config.get("quick_translate_quiet"), DEFAULT_CONFIG["quick_translate_quiet"])
+    config["quick_translate_hotkey"] = _coerce_bool(config.get("quick_translate_hotkey"), DEFAULT_CONFIG["quick_translate_hotkey"])
+    for key in _CONSENT_KEYS:
+        config[key] = config.get(key) is True
 
+    if consent_invalid:
+        return config, CONSENT_INVALID_MESSAGE
     return config, None
 
 
@@ -1868,6 +1897,28 @@ def history_path() -> str:
     return os.path.join(config_dir(), HISTORY_FILENAME)
 
 
+def _stable_history_ids(entries, raw_rows):
+    """Browsing only: give id-less or repeated rows a stable id (v1.80, C3).
+
+    The old behaviour minted a new uuid on every reload, so toggling or
+    deleting a legacy row could silently miss. Ids here derive from the row
+    itself plus an occurrence count; nothing is written.
+    """
+    seen = {}
+    for entry, raw in zip(entries, raw_rows):
+        key = raw.get("id") if isinstance(raw, dict) else None
+        if not isinstance(key, str) or not key.strip() or key in seen:
+            digest = hashlib.sha1(
+                json.dumps(raw, sort_keys=True, default=str).encode("utf-8")
+            ).hexdigest()[:16]
+            key = "legacy-" + digest
+            while key in seen:
+                key += "x"
+            entry["id"] = key
+        seen[entry["id"]] = True
+    return entries
+
+
 def load_history() -> list:
     """Load local history, newest first. Returns [] if none exists or unreadable.
 
@@ -1881,16 +1932,18 @@ def load_history() -> list:
     try:
         with open(path, "r", encoding="utf-8") as fh:
             data = json.load(fh)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return []
     if not isinstance(data, list):
         return []
     entries = []
+    raw_rows = []
     for entry in data:
         clean = normalise_history_entry(entry)
         if clean is not None:
             entries.append(clean)
-    return entries
+            raw_rows.append(entry)
+    return _stable_history_ids(entries, raw_rows)
 
 
 def save_history(entries, force: bool = False) -> None:
@@ -1906,6 +1959,8 @@ def save_history(entries, force: bool = False) -> None:
             "The existing history file appears to be damaged. It was not "
             "overwritten. Use Clear history in the History window to replace it."
         )
+    if not force:
+        load_history_strict()  # v1.80: skipped rows or bad ids refuse too
     directory = os.path.dirname(path)
     os.makedirs(directory, exist_ok=True)
     tmp_path = path + ".tmp"
@@ -1915,6 +1970,90 @@ def save_history(entries, force: bool = False) -> None:
         fh.flush()
         os.fsync(fh.fileno())
     os.replace(tmp_path, path)
+
+
+def _history_id_ok(row) -> bool:
+    key = row.get("id") if isinstance(row, dict) else None
+    return isinstance(key, str) and bool(key.strip())
+
+
+def load_history_strict() -> list:
+    """Read history for a mutation, refusing anything ambiguous (v1.80, C3).
+
+    Unlike load_history (tolerant, for browsing) this raises HistoryError on
+    an unreadable existing file, a root that is not a list, any record that
+    would be skipped, and any missing, blank or duplicate id. Raw ids are
+    checked before normalise_history_entry could invent one, so a caller
+    can never save over rows it did not really read. A missing file is an
+    empty history.
+    """
+    path = history_path()
+    if not os.path.exists(path):
+        return []
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError, RecursionError):
+        raise HistoryError(HISTORY_REPAIR_MESSAGE)
+    if not isinstance(data, list):
+        raise HistoryError(HISTORY_REPAIR_MESSAGE)
+    seen = set()
+    entries = []
+    for row in data:
+        if not _history_id_ok(row):
+            raise HistoryError(HISTORY_REPAIR_MESSAGE)
+        if row["id"] in seen:
+            raise HistoryError(HISTORY_REPAIR_MESSAGE)
+        seen.add(row["id"])
+        clean = normalise_history_entry(row)
+        if clean is None:
+            raise HistoryError(HISTORY_REPAIR_MESSAGE)
+        entries.append(clean)
+    return entries
+
+
+HISTORY_REPAIR_MESSAGE = (
+    "The history file needs repair, so nothing was changed. Open History to "
+    "repair it; a backup copy of the file is kept first."
+)
+
+
+def recover_history_entries() -> list:
+    """Explicit recovery: the usable rows, each with one unique id (v1.80).
+
+    Skips unusable records, and assigns a fresh id to any missing, blank or
+    repeated one exactly once, so the repaired file is stable afterwards.
+    An unreadable file recovers as empty. Never writes; the caller backs the
+    original up first (backup_history_file) and then saves with force.
+    """
+    path = history_path()
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError, RecursionError):
+        return []
+    if not isinstance(data, list):
+        return []
+    seen = set()
+    entries = []
+    for row in data:
+        clean = normalise_history_entry(row)
+        if clean is None:
+            continue
+        if not _history_id_ok(row) or row["id"] in seen:
+            clean["id"] = uuid.uuid4().hex
+        seen.add(clean["id"])
+        entries.append(clean)
+    return entries
+
+
+def backup_history_file() -> None:
+    """Keep the original bytes beside the history file before a repair."""
+    path = history_path()
+    if not os.path.exists(path):
+        return
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    shutil.copy2(path, "{}.bak-{}".format(path, stamp))
 
 
 def make_history_entry(source_text, result, situation="", favourite=False) -> dict:
@@ -1957,7 +2096,10 @@ def normalise_history_entry(entry) -> dict | None:
     if not isinstance(main, str) or not main.strip():
         return None
     if not isinstance(variations, list):
-        return None
+        # v1.80 (notes_032 C3): a starred row survives absent alternatives.
+        if entry.get("favourite") is not True:
+            return None
+        variations = []
 
     clean_variations = []
     for item in variations:
@@ -1986,14 +2128,21 @@ def normalise_history_entry(entry) -> dict | None:
     if len(clean_variations) != VARIATION_COUNT and not entry.get("favourite"):
         return None
 
+    # v1.80 (notes_032 M7): widget-bound fields are whitelisted or coerced so
+    # a hand-edited file cannot hand Tk a None or an unknown label.
+    source_text = entry.get("source_text", "")
+    if not isinstance(source_text, str):
+        source_text = ""
+    languages = (FRENCH, ENGLISH, "")
+    confidence = entry.get("language_confidence", "low")
     return {
         "id": str(entry.get("id") or uuid.uuid4().hex),
         "timestamp": str(entry.get("timestamp") or ""),
-        "source_language": entry.get("source_language", ""),
-        "target_language": entry.get("target_language", ""),
-        "language_confidence": entry.get("language_confidence", "low"),
+        "source_language": _coerce_choice(entry.get("source_language", ""), languages, ""),
+        "target_language": _coerce_choice(entry.get("target_language", ""), languages, ""),
+        "language_confidence": _coerce_choice(confidence, CONFIDENCE_VALUES, "low"),
         "language_note": _safe_short_string(entry.get("language_note", "")),
-        "source_text": entry.get("source_text", ""),
+        "source_text": source_text,
         "situation": _safe_short_string(entry.get("situation", "")),
         "main_translation": main.strip(),
         "variations": clean_variations,
@@ -4280,13 +4429,13 @@ def copy_html_to_windows_clipboard(html_fragment: str, plain_text: str, hwnd=Non
 
 def format_status(config, char_count, state="ready") -> str:
     """Build the status-bar line. Never includes the submitted phrase."""
+    # v1.80 (notes_032 C2): fixed labels only. A configured model string can
+    # hold anything the user pasted, a key included, so it is never echoed.
     backend = config.get("backend", "anthropic")
     if backend == "ollama":
-        model = config.get("ollama_model") or DEFAULT_OLLAMA_MODEL
-        left = "Backend: Ollama \u00b7 {} (local) \u2014 stays on this machine".format(model)
+        left = "Backend: Ollama (local) \u2014 stays on this machine"
     else:
-        model = config.get("anthropic_model") or DEFAULT_ANTHROPIC_MODEL
-        left = "Backend: Claude \u00b7 {} \u2014 text is sent to Anthropic".format(model)
+        left = "Backend: Claude \u2014 text is sent to Anthropic"
     # Honour an explicit state (e.g. "translating…"); fall back to the character
     # count only when the caller did not request a non-default state.
     if state and state != "ready":
@@ -4473,6 +4622,21 @@ def _haystack_without_elision(text: str) -> str:
     return folded
 
 
+# v1.80 (notes_032 C2): category messages only, so no number, name or
+# glossary pair from the user's text is echoed into the advisory. These fixed
+# strings are the only local notes advisory_text_from_result will show.
+FIDELITY_NUMBER_NOTE = "A number in the source does not appear in the translations."
+FIDELITY_URL_NOTE = "A source web address is missing from the translations."
+FIDELITY_KEEP_NOTE = "A Keep-as-is term does not appear in the translations."
+FIDELITY_GLOSSARY_NOTE = "A glossary term does not appear as its preferred rendering."
+ADVISORY_CHECK_LANGUAGE = "Check the detected language."
+ADVISORY_CHECK_WORDING = "Check the wording and protected items."
+TRUSTED_LOCAL_ADVISORIES = frozenset({
+    FIDELITY_NUMBER_NOTE, FIDELITY_URL_NOTE, FIDELITY_KEEP_NOTE,
+    FIDELITY_GLOSSARY_NOTE,
+})
+
+
 def glossary_fidelity_notes(source, haystack, glossary) -> list:
     """Tentative advisories when a glossary term's preferred rendering is
     absent from the translations (v1.52, notes_023 2.C), folded into
@@ -4492,12 +4656,8 @@ def glossary_fidelity_notes(source, haystack, glossary) -> list:
             continue
         token = preferred.casefold()
         if token and token not in folded_haystack:
-            notes.append(
-                "Glossary term \"{}\" does not appear as \"{}\" in the "
-                "translations.".format(term, preferred)
-            )
-            if len(notes) >= MAX_NOTES:
-                break
+            notes.append(FIDELITY_GLOSSARY_NOTE)
+            break
     return notes
 
 
@@ -4534,15 +4694,12 @@ def fidelity_notes(source, result, keep_as_is=(), glossary=()) -> list:
     for number in _FIDELITY_NUMBER.findall(source):
         token = number.replace(" ", "").replace(" ", "").replace(" ", "")
         if token and token not in compact_haystack:
-            notes.append(
-                "The source contains {}, which does not appear in the "
-                "translations.".format(number)
-            )
+            notes.append(FIDELITY_NUMBER_NOTE)
             break
 
     for url in _FIDELITY_URL.findall(source):
         if url not in haystack:
-            notes.append("A source web address is missing from the translations.")
+            notes.append(FIDELITY_URL_NOTE)
             break
 
     folded_source = source.casefold()
@@ -4550,9 +4707,8 @@ def fidelity_notes(source, result, keep_as_is=(), glossary=()) -> list:
         if not term:
             continue
         if term.casefold() in folded_source and term.casefold() not in folded:
-            notes.append(
-                "Keep-as-is term \"{}\" does not appear in the translations.".format(term)
-            )
+            if FIDELITY_KEEP_NOTE not in notes:
+                notes.append(FIDELITY_KEEP_NOTE)
             if len(notes) >= MAX_NOTES:
                 break
 
@@ -4562,22 +4718,29 @@ def fidelity_notes(source, result, keep_as_is=(), glossary=()) -> list:
     return notes[:MAX_NOTES]
 
 
-def advisory_text_from_result(result: dict, extra_notes=None) -> str:
+def advisory_text_from_result(result: dict, extra_notes=None,
+                              local_notes=None) -> str:
     """Return advisory text that should be shown for a translation result.
 
-    Language notes and placeholder-preservation warnings are display concerns,
-    not history-persistence concerns. *extra_notes* lets the UI append state
-    warnings such as "input changed" without hiding model advisories.
+    v1.80 (notes_032 C2): model prose (language_note, notes, correction notes)
+    never reaches the label; it only raises a fixed "check this" message.
+    *extra_notes* is such untrusted prose. *local_notes* are Plume's own
+    fixed messages and are shown only when they exactly match
+    TRUSTED_LOCAL_ADVISORIES: trust is never inferred from a prefix.
     """
-    notes = [result.get("language_note", "")]
-    notes.extend(result.get("notes", []))
-    if extra_notes:
-        notes.extend(extra_notes)
-    return "  \u2022  ".join(
-        note.strip()
-        for note in notes
-        if isinstance(note, str) and note.strip()
-    )
+    def _has_text(items):
+        return any(isinstance(n, str) and n.strip() for n in items)
+
+    messages = []
+    if _has_text([result.get("language_note", "")]):
+        messages.append(ADVISORY_CHECK_LANGUAGE)
+    model_notes = list(result.get("notes") or []) + list(extra_notes or [])
+    if _has_text(model_notes):
+        messages.append(ADVISORY_CHECK_WORDING)
+    for note in local_notes or []:
+        if note in TRUSTED_LOCAL_ADVISORIES and note not in messages:
+            messages.append(note)
+    return "  \u2022  ".join(messages)
 
 
 def mask_api_key(key) -> str:
@@ -5082,7 +5245,12 @@ if GUI_AVAILABLE:
             def worker():
                 try:
                     names = list_ollama_models()
-                    msg = "Found: " + ", ".join(names) if names else "No local models found."
+                    # A count, not the names: model names are remote strings.
+                    msg = (
+                        "Found {} local model{}.".format(
+                            len(names), "" if len(names) == 1 else "s")
+                        if names else "No local models found."
+                    )
                 except BackendError as exc:
                     names, msg = [], str(exc)
                 except Exception:  # pragma: no cover - defensive
@@ -5266,6 +5434,7 @@ if GUI_AVAILABLE:
 
             self._entries = load_history()
             self._favourites_only = ctk.BooleanVar(value=False)
+            self.after(150, self._check_repair_needed)
 
             header = ctk.CTkFrame(self, fg_color="transparent")
             header.grid(row=0, column=0, sticky="ew", padx=16, pady=(16, 4))
@@ -5397,8 +5566,49 @@ if GUI_AVAILABLE:
             overwritten by this dialog's older in-memory snapshot."""
             self._entries = load_history()
 
-        def _toggle_favourite(self, entry_id):
+        def _load_for_change(self) -> bool:
+            """Strict read before a mutation (v1.80, notes_032 C3).
+
+            False means the file is ambiguous: nothing is changed and the
+            user is offered an explicit repair instead.
+            """
+            try:
+                self._entries = load_history_strict()
+                return True
+            except HistoryError as exc:
+                self._offer_repair(str(exc))
+                return False
+
+        def _offer_repair(self, message=HISTORY_REPAIR_MESSAGE):
+            if not messagebox.askyesno(
+                "History needs repair",
+                message + "\n\nRepair it now? Unusable entries are dropped and "
+                "the original file is copied beside it first.",
+            ):
+                return
+            try:
+                backup_history_file()
+                save_history(recover_history_entries(), force=True)
+            except (OSError, ValueError, RecursionError, HistoryError):
+                messagebox.showerror(
+                    "History needs repair", "The history file could not be repaired.")
+                return
             self._reload_entries()
+            self._refresh_list()
+
+        def _check_repair_needed(self):
+            try:
+                if not self.winfo_exists():
+                    return
+                load_history_strict()
+            except HistoryError as exc:
+                self._offer_repair(str(exc))
+            except tk.TclError:
+                pass
+
+        def _toggle_favourite(self, entry_id):
+            if not self._load_for_change():
+                return
             current = next((e for e in self._entries if e.get("id") == entry_id), None)
             if current is None:
                 self._refresh_list()
@@ -5408,7 +5618,8 @@ if GUI_AVAILABLE:
             self._refresh_list()
 
         def _delete_entry(self, entry_id):
-            self._reload_entries()
+            if not self._load_for_change():
+                return
             self._entries = remove_history_entry(self._entries, entry_id)
             self._persist()
             self._refresh_list()
@@ -5429,7 +5640,8 @@ if GUI_AVAILABLE:
                 "Favourited entries are kept.",
             ):
                 return
-            self._reload_entries()
+            if not self._load_for_change():
+                return
             self._entries = clear_history(self._entries)
             self._persist()
             self._refresh_list()
@@ -9684,31 +9896,20 @@ if GUI_AVAILABLE:
             self._show_result_advisories(data)
             self._save_to_history(snap_text, situation, data)
 
-            extra_notes = []
-            # If the input changed since this request began, keep the result but
-            # flag it clearly rather than overwriting the source text.
-            if self._input_text() != snap_text:
-                extra_notes.append(
-                    "Generated for an earlier message. Your input has changed "
-                    "since this translation was requested."
-                )
-            # Correct English's own preservation notes (M3), carried through
-            # from _translate() rather than shown earlier, where they would
-            # have been immediately overwritten by this same method's first
-            # (extra_notes-less) _show_result_advisories call above.
-            if correction_notes:
-                extra_notes.extend(correction_notes)
-            # Local fidelity lint (v1.48, notes_022 2.C): a second, local
-            # pass over the accepted result — cheap (one pass over a short
-            # string), so it runs on every delivery rather than needing an
-            # opt-in setting.
-            extra_notes.extend(fidelity_notes(
+            # Correct English's own notes are model prose (M3): they raise only
+            # a fixed message. The local fidelity lint (v1.48) is Plume's own
+            # category wording and is shown as is. Both are passed together
+            # because the first _show_result_advisories call above would
+            # otherwise be the only one the user sees.
+            local_notes = fidelity_notes(
                 snap_text, data,
                 keep_as_is=self.config_data.get("keep_as_is_terms") or [],
                 glossary=self.config_data.get("translation_glossary") or [],
-            ))
-            if extra_notes:
-                self._show_result_advisories(data, extra_notes=extra_notes)
+            )
+            if correction_notes or local_notes:
+                self._show_result_advisories(
+                    data, extra_notes=correction_notes, local_notes=local_notes,
+                )
             self._refresh_status(state="ready")
             self._notify_tray("Translation ready.")
 
@@ -9848,9 +10049,12 @@ if GUI_AVAILABLE:
                 card = self._build_variation_card(index, variation)
                 self._variation_cards.append(card)
 
-        def _show_result_advisories(self, result, extra_notes=None):
+        def _show_result_advisories(self, result, extra_notes=None,
+                                    local_notes=None):
             """Display language and preservation advisories for a result."""
-            text = advisory_text_from_result(result, extra_notes=extra_notes)
+            text = advisory_text_from_result(
+                result, extra_notes=extra_notes, local_notes=local_notes,
+            )
             if text:
                 self.advisory.configure(text=text)
                 self.advisory.grid()
@@ -9868,13 +10072,16 @@ if GUI_AVAILABLE:
             """
             if not self.config_data.get("save_local_history"):
                 return
-            entries = load_history()
-            entries.insert(0, make_history_entry(source_text, result, situation))
-            entries = prune_history(entries)
+            # v1.80 (C3): a strict read, so a transient failure or an
+            # ambiguous file can never be replaced by one new entry. The
+            # original stays untouched and History offers the repair.
             try:
-                save_history(entries)
+                entries = load_history_strict()
+                entries.insert(0, make_history_entry(source_text, result, situation))
+                save_history(prune_history(entries))
             except HistoryError:
-                pass
+                self.advisory.configure(text=HISTORY_REPAIR_MESSAGE)
+                self.advisory.grid()
 
         def _favourite_current_result(self):
             """Favourite the current main translation from the primary card.
@@ -9918,12 +10125,13 @@ if GUI_AVAILABLE:
                 self._result_source_text, result_for_entry, self._result_situation,
                 favourite=True,
             )
-            entries = load_history()
-            entries.insert(0, entry)
-            entries = prune_history(entries)
             try:
-                save_history(entries)
+                entries = load_history_strict()
+                entries.insert(0, entry)
+                save_history(prune_history(entries))
             except HistoryError:
+                self.advisory.configure(text=HISTORY_REPAIR_MESSAGE)
+                self.advisory.grid()
                 return
             self._current_favourited = True
             self.favourite_btn.configure(text="★ Favourited", state="disabled")

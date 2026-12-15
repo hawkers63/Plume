@@ -20,6 +20,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 import urllib.error
 import wave
@@ -920,28 +921,60 @@ class TestAdvisories(unittest.TestCase):
         result["language_note"] = "Ambiguous source language."
         result["notes"] = ["Check the protected placeholder."]
         text = plume.advisory_text_from_result(result)
-        self.assertIn("Ambiguous source language.", text)
-        self.assertIn("Check the protected placeholder.", text)
+        # v1.80 (notes_032 C2): fixed messages, never the model's own prose.
+        self.assertIn(plume.ADVISORY_CHECK_LANGUAGE, text)
+        self.assertIn(plume.ADVISORY_CHECK_WORDING, text)
+        self.assertNotIn("Ambiguous", text)
+        self.assertNotIn("placeholder", text)
 
     def test_advisory_text_ignores_blank_and_non_string_values(self):
         result = valid_result()
         result["language_note"] = " "
         result["notes"] = ["", 42, "Useful note."]
-        self.assertEqual(plume.advisory_text_from_result(result), "Useful note.")
+        self.assertEqual(
+            plume.advisory_text_from_result(result), plume.ADVISORY_CHECK_WORDING)
+        result["notes"] = ["", 42]
+        self.assertEqual(plume.advisory_text_from_result(result), "")
 
     def test_advisory_text_can_append_extra_notes(self):
         result = valid_result()
         result["language_note"] = "Language note."
         text = plume.advisory_text_from_result(result, extra_notes=["Input changed."])
-        self.assertIn("Language note.", text)
-        self.assertIn("Input changed.", text)
+        self.assertIn(plume.ADVISORY_CHECK_LANGUAGE, text)
+        self.assertIn(plume.ADVISORY_CHECK_WORDING, text)
+        self.assertNotIn("Input changed.", text)
+
+    def test_sentinel_model_text_is_never_echoed(self):
+        secret = "sk-ant-SENTINEL-1234"
+        result = valid_result()
+        result["language_note"] = secret
+        result["notes"] = [secret]
+        text = plume.advisory_text_from_result(
+            result, extra_notes=[secret], local_notes=[secret, "Generated for"])
+        self.assertNotIn("SENTINEL", text)
+
+    def test_only_exact_trusted_local_notes_are_shown(self):
+        result = valid_result()
+        text = plume.advisory_text_from_result(
+            result, local_notes=[plume.FIDELITY_URL_NOTE,
+                                 plume.FIDELITY_URL_NOTE + " Extra prose."])
+        self.assertEqual(text, plume.FIDELITY_URL_NOTE)
+
+    def test_status_and_detect_never_echo_model_strings(self):
+        for backend in ("anthropic", "ollama"):
+            config = {"backend": backend, "anthropic_model": "sk-ant-SENTINEL",
+                      "ollama_model": "sk-ant-SENTINEL"}
+            self.assertNotIn("SENTINEL", plume.format_status(config, 1))
+        src = _read_plume_source()
+        self.assertNotIn('"Found: " + ", ".join(names)', src)
 
 
 class TestFidelityNotes(unittest.TestCase):
     def test_flags_a_number_missing_from_every_translation(self):
         result = valid_result(main="Salut.")
         notes = plume.fidelity_notes("Meet at 1900 hours.", result)
-        self.assertTrue(any("1900" in n for n in notes))
+        self.assertEqual(notes, [plume.FIDELITY_NUMBER_NOTE])
+        self.assertNotIn("1900", " ".join(notes))
 
     def test_stays_quiet_when_the_number_is_in_an_alternative(self):
         result = valid_result(main="Salut.")
@@ -979,7 +1012,8 @@ class TestFidelityNotes(unittest.TestCase):
         notes = plume.fidelity_notes(
             "Tell Kes hello.", result, keep_as_is=["Kes"],
         )
-        self.assertTrue(any("Kes" in n for n in notes))
+        self.assertEqual(notes, [plume.FIDELITY_KEEP_NOTE])
+        self.assertNotIn("Kes", " ".join(notes))
 
     def test_stays_quiet_when_the_keep_as_is_term_survives(self):
         result = valid_result(main="Dis bonjour a Kes.")
@@ -1000,7 +1034,9 @@ class TestFidelityNotes(unittest.TestCase):
         source = " ".join(terms) + "."
         result = valid_result(main="Nothing survived.")
         notes = plume.fidelity_notes(source, result, keep_as_is=terms)
-        self.assertEqual(len(notes), plume.MAX_NOTES)
+        # One category line however many terms are missing (v1.80).
+        self.assertEqual(notes, [plume.FIDELITY_KEEP_NOTE])
+        self.assertLessEqual(len(notes), plume.MAX_NOTES)
 
     def test_does_not_include_the_source_sentence_itself(self):
         source = "Meet at 19:00 please."
@@ -1013,7 +1049,7 @@ class TestFidelityNotes(unittest.TestCase):
         # as missing; the point of this test is that a non-dict result
         # does not raise, not that it stays quiet.
         notes = plume.fidelity_notes("Meet at 1900 hours.", "not a dict")
-        self.assertTrue(any("1900" in n for n in notes))
+        self.assertEqual(notes, [plume.FIDELITY_NUMBER_NOTE])
 
     def test_blank_source_produces_no_notes(self):
         self.assertEqual(plume.fidelity_notes("", valid_result()), [])
@@ -1026,7 +1062,7 @@ class TestFidelityNotes(unittest.TestCase):
         notes = plume.fidelity_notes(
             "Tell Kes hello.", result, keep_as_is=["Kes"],
         )
-        self.assertTrue(any("Kes" in n for n in notes))
+        self.assertEqual(notes, [plume.FIDELITY_KEEP_NOTE])
 
     def test_glossary_note_folded_in_after_keep_as_is(self):
         result = valid_result(main="Bienvenue a Auridon.")
@@ -1045,7 +1081,8 @@ class TestFidelityNotes(unittest.TestCase):
             result,
             glossary=[{"term": "Auridia", "translation": "Auridon"}],
         )
-        self.assertTrue(any("Auridia" in n and "Auridon" in n for n in notes))
+        self.assertEqual(notes, [plume.FIDELITY_GLOSSARY_NOTE])
+        self.assertNotIn("Auridia", " ".join(notes))
 
 
 class TestGlossaryReversePair(unittest.TestCase):
@@ -1121,9 +1158,9 @@ class TestConfigCoercion(unittest.TestCase):
         config, _ = self._load_with({"max_input_chars": "5000"})
         self.assertEqual(config["max_input_chars"], 5000)
 
-    def test_send_to_shortcut_coerced_to_bool(self):
+    def test_send_to_shortcut_non_boolean_falls_back_to_default(self):
         config, _ = self._load_with({"send_to_shortcut": "yes"})
-        self.assertIs(config["send_to_shortcut"], True)
+        self.assertIs(config["send_to_shortcut"], False)
 
     def test_send_to_shortcut_defaults_false(self):
         config, _ = self._load_with({})
@@ -1163,25 +1200,25 @@ class TestConfigCoercion(unittest.TestCase):
             plume.WRITING_STRENGTH_SOURCE_LED,
         )
 
-    def test_french_typography_coerced_to_bool(self):
+    def test_french_typography_non_boolean_falls_back_to_default(self):
         config, _ = self._load_with({"french_typography": "yes"})
-        self.assertIs(config["french_typography"], True)
+        self.assertIs(config["french_typography"], False)
 
     def test_french_typography_defaults_false(self):
         config, _ = self._load_with({})
         self.assertIs(config["french_typography"], False)
 
-    def test_fallback_to_ollama_coerced_to_bool(self):
+    def test_fallback_to_ollama_non_boolean_falls_back_to_default(self):
         config, _ = self._load_with({"fallback_to_ollama": "yes"})
-        self.assertIs(config["fallback_to_ollama"], True)
+        self.assertIs(config["fallback_to_ollama"], False)
 
     def test_fallback_to_ollama_defaults_false(self):
         config, _ = self._load_with({})
         self.assertIs(config["fallback_to_ollama"], False)
 
-    def test_lowercase_output_coerced_to_bool(self):
+    def test_lowercase_output_non_boolean_falls_back_to_default(self):
         config, _ = self._load_with({"lowercase_output": "yes"})
-        self.assertIs(config["lowercase_output"], True)
+        self.assertIs(config["lowercase_output"], False)
 
     def test_lowercase_output_defaults_false(self):
         config, _ = self._load_with({})
@@ -1199,9 +1236,9 @@ class TestConfigCoercion(unittest.TestCase):
         config, _ = self._load_with({"speech_rate": "false"})
         self.assertEqual(config["speech_rate"], plume.SPEECH_RATE_NORMAL)
 
-    def test_quick_translate_hotkey_coerced_to_bool(self):
+    def test_quick_translate_hotkey_non_boolean_falls_back_to_default(self):
         config, _ = self._load_with({"quick_translate_hotkey": "yes"})
-        self.assertIs(config["quick_translate_hotkey"], True)
+        self.assertIs(config["quick_translate_hotkey"], False)
 
     def test_quick_translate_hotkey_defaults_false(self):
         config, _ = self._load_with({})
@@ -1230,9 +1267,9 @@ class TestConfigCoercion(unittest.TestCase):
         config, _ = self._load_with({})
         self.assertIs(config["always_on_top"], False)
 
-    def test_always_on_top_coerced_to_bool(self):
+    def test_always_on_top_non_boolean_falls_back_to_default(self):
         config, _ = self._load_with({"always_on_top": "yes"})
-        self.assertIs(config["always_on_top"], True)
+        self.assertIs(config["always_on_top"], False)
 
     def test_keep_as_is_terms_normalised_on_load(self):
         config, _ = self._load_with(
@@ -1277,15 +1314,15 @@ class TestConfigCoercion(unittest.TestCase):
         self.assertIs(config["start_minimised_to_tray"], False)
         self.assertIs(config["close_to_tray"], False)
 
-    def test_tray_settings_coerced_to_bool(self):
+    def test_tray_settings_non_boolean_falls_back_to_default(self):
         config, _ = self._load_with({
             "launch_at_sign_in": "yes",
             "start_minimised_to_tray": 1,
             "close_to_tray": "true",
         })
-        self.assertIs(config["launch_at_sign_in"], True)
-        self.assertIs(config["start_minimised_to_tray"], True)
-        self.assertIs(config["close_to_tray"], True)
+        self.assertIs(config["launch_at_sign_in"], False)
+        self.assertIs(config["start_minimised_to_tray"], False)
+        self.assertIs(config["close_to_tray"], False)
 
 
 class TestConversationPresets(unittest.TestCase):
@@ -6669,7 +6706,7 @@ class TestPitchPreservingSpeechStretch(unittest.TestCase):
                 json.dump({"preserve_speech_pitch": "yes"}, fh)
             with mock.patch.object(plume, "config_path", return_value=path):
                 config, _error = plume.load_config()
-            self.assertIs(config["preserve_speech_pitch"], True)
+            self.assertIs(config["preserve_speech_pitch"], False)
 
     def test_note_hidden_when_pitch_is_preserved(self):
         self.assertEqual(plume.speech_rate_note(0.75, preserve_pitch=True), "")
@@ -6723,6 +6760,188 @@ class TestPitchPreservingSpeechWiring(_SourceGuards, unittest.TestCase):
 
     def test_app_version(self):
         self.assertEqual(plume.APP_VERSION, "1.79")
+
+
+class _TempFiles:
+    """Point config_path and history_path at a scratch folder (v1.80)."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.cfg = os.path.join(self._tmp.name, plume.CONFIG_FILENAME)
+        self.hist = os.path.join(self._tmp.name, plume.HISTORY_FILENAME)
+        for name, path in (("config_path", self.cfg), ("history_path", self.hist)):
+            patcher = mock.patch.object(plume, name, return_value=path)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def write(self, path, data):
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(data if isinstance(data, str) else json.dumps(data))
+
+    def read_bytes(self, path):
+        with open(path, "rb") as fh:
+            return fh.read()
+
+
+def _hist_row(row_id="a", main="Bonjour.", favourite=False, **extra):
+    row = {"id": row_id, "main_translation": main, "favourite": favourite,
+           "variations": [{"translation": "Salut {}".format(i),
+                           "english_meaning_check": "Hi {}".format(i)}
+                          for i in range(plume.VARIATION_COUNT)]}
+    row.update(extra)
+    return row
+
+
+class TestConsentCoercionV180(_TempFiles, unittest.TestCase):
+    """notes_032 C1: consent turns on only from a genuine JSON true."""
+
+    def test_quoted_false_and_numbers_leave_consent_off_and_report(self):
+        self.write(self.cfg, {"privacy_ack": "false", "save_local_history": "false",
+                              "elevenlabs_privacy_ack": 1, "close_to_tray": True})
+        config, error = plume.load_config()
+        self.assertEqual(error, plume.CONSENT_INVALID_MESSAGE)
+        for key in ("privacy_ack", "save_local_history", "elevenlabs_privacy_ack"):
+            self.assertIs(config[key], False)
+        self.assertIs(config["close_to_tray"], True)  # the rest still loads
+
+    def test_genuine_booleans_still_load(self):
+        self.write(self.cfg, {"privacy_ack": True, "save_local_history": True,
+                              "elevenlabs_privacy_ack": True})
+        config, error = plume.load_config()
+        self.assertIsNone(error)
+        self.assertTrue(config["privacy_ack"] and config["save_local_history"]
+                        and config["elevenlabs_privacy_ack"])
+
+    def test_guard_treats_invalid_consent_as_damaged_and_keeps_the_bytes(self):
+        self.write(self.cfg, {"privacy_ack": "false"})
+        before = self.read_bytes(self.cfg)
+        with self.assertRaises(plume.ConfigError):
+            plume.save_config(dict(plume.DEFAULT_CONFIG))
+        self.assertEqual(self.read_bytes(self.cfg), before)
+        plume.save_config(dict(plume.DEFAULT_CONFIG), force=True)
+        self.assertIsNone(plume.load_config()[1])
+
+    def test_other_booleans_fall_back_to_their_declared_default(self):
+        self.write(self.cfg, {"french_typography": "yes", "close_to_tray": 1})
+        config, error = plume.load_config()
+        self.assertIsNone(error)
+        self.assertIs(config["french_typography"], plume.DEFAULT_CONFIG["french_typography"])
+        self.assertIs(config["close_to_tray"], plume.DEFAULT_CONFIG["close_to_tray"])
+
+
+class TestHistoryStrictV180(_TempFiles, unittest.TestCase):
+    """notes_032 C3 and M7: favourites survive, ambiguous files are refused."""
+
+    def test_a_starred_row_without_alternatives_is_kept(self):
+        row = {"id": "s", "main_translation": "Bonjour.", "favourite": True}
+        self.assertEqual(plume.normalise_history_entry(row)["variations"], [])
+        row["favourite"] = False
+        self.assertIsNone(plume.normalise_history_entry(row))
+        self.write(self.hist, [{"id": "s", "main_translation": "Bonjour.",
+                                "favourite": True}])
+        self.assertEqual([e["id"] for e in plume.load_history()], ["s"])
+
+    def test_strict_read_accepts_a_clean_file_and_a_missing_one(self):
+        self.assertEqual(plume.load_history_strict(), [])
+        self.write(self.hist, [_hist_row("a"), _hist_row("b")])
+        self.assertEqual([e["id"] for e in plume.load_history_strict()], ["a", "b"])
+
+    def test_strict_read_refuses_every_ambiguous_shape(self):
+        bad = {
+            "unreadable": "not json",
+            "not a list": {"id": "a"},
+            "duplicate ids": [_hist_row("a"), _hist_row("a")],
+            "missing id": [_hist_row("a"), {k: v for k, v in _hist_row("b").items() if k != "id"}],
+            "blank id": [_hist_row("  ")],
+            "numeric id": [_hist_row(5)],
+            "skipped record": [_hist_row("a"), "junk"],
+            "unusable row": [_hist_row("a"), {"id": "b", "main_translation": ""}],
+            "non-star with no alternatives": [{"id": "x", "main_translation": "Hi"}],
+        }
+        for label, data in bad.items():
+            self.write(self.hist, data)
+            with self.assertRaises(plume.HistoryError, msg=label):
+                plume.load_history_strict()
+
+    def test_unforced_save_refuses_ambiguous_files_and_keeps_the_bytes(self):
+        self.write(self.hist, [_hist_row("a", favourite=True), _hist_row("a")])
+        before = self.read_bytes(self.hist)
+        with self.assertRaises(plume.HistoryError):
+            plume.save_history([_hist_row("new")])
+        self.assertEqual(self.read_bytes(self.hist), before)
+
+    def test_browsing_ids_are_stable_and_unique_across_reloads(self):
+        rows = [{"main_translation": "Un.", "favourite": True},
+                {"id": "dup", "main_translation": "Deux.", "favourite": True},
+                {"id": "dup", "main_translation": "Trois.", "favourite": True}]
+        self.write(self.hist, rows)
+        first = [e["id"] for e in plume.load_history()]
+        second = [e["id"] for e in plume.load_history()]
+        self.assertEqual(first, second)
+        self.assertEqual(len(set(first)), 3)
+
+    def test_recovery_keeps_stars_assigns_ids_once_and_backs_up(self):
+        self.write(self.hist, [_hist_row("a", favourite=True), _hist_row("a"),
+                               "junk", {"main_translation": "Seul.", "favourite": True}])
+        original = self.read_bytes(self.hist)
+        recovered = plume.recover_history_entries()
+        self.assertEqual(len(recovered), 3)
+        self.assertEqual(len({e["id"] for e in recovered}), 3)
+        self.assertEqual(recovered[0]["id"], "a")
+        plume.backup_history_file()
+        backups = [n for n in os.listdir(self._tmp.name) if ".bak-" in n]
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(self.read_bytes(os.path.join(self._tmp.name, backups[0])), original)
+        plume.save_history(recovered, force=True)
+        self.assertEqual(len(plume.load_history_strict()), 3)
+
+    def test_recovery_of_an_unreadable_file_is_empty(self):
+        self.write(self.hist, "not json")
+        self.assertEqual(plume.recover_history_entries(), [])
+
+    def test_malformed_metadata_is_coerced_before_any_widget_sees_it(self):
+        row = _hist_row("a", source_text=None, source_language="Klingon",
+                        target_language=7, language_confidence="certain")
+        clean = plume.normalise_history_entry(row)
+        self.assertEqual(clean["source_text"], "")
+        self.assertEqual(clean["source_language"], "")
+        self.assertEqual(clean["target_language"], "")
+        self.assertEqual(clean["language_confidence"], "low")
+
+
+@unittest.skipUnless(plume.GUI_AVAILABLE, "needs the GUI classes")
+class TestHistoryAutosaveV180(_TempFiles, unittest.TestCase):
+    """The automatic save and Favourite never overwrite an ambiguous file."""
+
+    def _app(self):
+        advisory = mock.Mock()
+        return types.SimpleNamespace(
+            config_data={"save_local_history": True}, advisory=advisory)
+
+    def test_autosave_aborts_on_a_damaged_file_and_keeps_every_byte(self):
+        for content in ("not json", [_hist_row("a"), _hist_row("a")]):
+            self.write(self.hist, content)
+            before = self.read_bytes(self.hist)
+            app = self._app()
+            plume.PlumeApp._save_to_history(app, "Bonjour", "", valid_result())
+            self.assertEqual(self.read_bytes(self.hist), before)
+            app.advisory.configure.assert_called_once_with(text=plume.HISTORY_REPAIR_MESSAGE)
+
+    def test_autosave_still_saves_into_a_clean_file(self):
+        self.write(self.hist, [_hist_row("a", favourite=True)])
+        plume.PlumeApp._save_to_history(self._app(), "Bonjour", "", valid_result())
+        ids = [e["id"] for e in plume.load_history_strict()]
+        self.assertEqual(len(ids), 2)
+        self.assertIn("a", ids)
+
+    def test_transient_read_failure_cannot_replace_the_history(self):
+        self.write(self.hist, [_hist_row("a", favourite=True)])
+        before = self.read_bytes(self.hist)
+        with mock.patch.object(plume, "load_history_strict",
+                               side_effect=plume.HistoryError("x")):
+            plume.PlumeApp._save_to_history(self._app(), "Bonjour", "", valid_result())
+        self.assertEqual(self.read_bytes(self.hist), before)
 
 
 if __name__ == "__main__":
