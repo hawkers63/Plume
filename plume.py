@@ -398,7 +398,7 @@ WATCH_INTERVAL_OPTIONS = (
     ("5 minutes", 300),
     ("10 minutes", 600),
 )
-DEFAULT_WATCH_INTERVAL_SECONDS = 600
+DEFAULT_WATCH_INTERVAL_SECONDS = 10
 WATCH_IGNORE_SENDER_MAX_CHARS = 60
 WATCH_SEEN_MAX_ENTRIES = 25
 WATCH_SIMILARITY_THRESHOLD = 0.84
@@ -503,7 +503,7 @@ _WATCH_VALID_SECONDS = frozenset(_WATCH_INTERVAL_LABELS)
 
 
 def coerce_watch_interval_seconds(value) -> int:
-    """Coerce a Watch-chat interval to one of the supported presets (default 600 s)."""
+    """Coerce a Watch-chat interval to one of the supported presets (default 10 s)."""
     if isinstance(value, bool):
         return DEFAULT_WATCH_INTERVAL_SECONDS
     if isinstance(value, str):

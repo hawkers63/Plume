@@ -118,7 +118,7 @@ class TestWatchConfigV187(unittest.TestCase):
 
     def test_defaults_and_interval_coercion(self):
         self.assertEqual(
-            plume.DEFAULT_CONFIG["capture_watch_interval_seconds"], 600
+            plume.DEFAULT_CONFIG["capture_watch_interval_seconds"], 10
         )
         self.assertEqual(
             plume.DEFAULT_CONFIG["capture_watch_ignore_sender"], ""
@@ -128,7 +128,7 @@ class TestWatchConfigV187(unittest.TestCase):
             self.assertEqual(plume.coerce_watch_interval_seconds(label), secs)
             self.assertEqual(plume.watch_interval_label(secs), label)
         for bad in (0, -5, 45, 9999, True, False, None, "soon"):
-            self.assertEqual(plume.coerce_watch_interval_seconds(bad), 600)
+            self.assertEqual(plume.coerce_watch_interval_seconds(bad), 10)
 
     def test_ignore_sender_coercion(self):
         self.assertEqual(

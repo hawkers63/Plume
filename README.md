@@ -459,7 +459,7 @@ source.
 - **Same area**: grabs the remembered area straight away, from a fresh still.
 - **Watch** / **Stop watch**: optional per-session background monitor that
   checks the remembered chat area at a configurable interval (**10 seconds**
-  to **10 minutes**, defaulting to **10 minutes** in Settings) and triggers
+  to **10 minutes**, defaulting to **10 seconds** in Settings) and triggers
   the quiet auto-reply banner whenever a *new* French message arrives. Watch
   always starts **off** when Plume opens so it never spends tokens
   unexpectedly, skips OCR when the text mask has not changed (ignoring camera
