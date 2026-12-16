@@ -116,7 +116,7 @@ except Exception:  # pragma: no cover
 # ===========================================================================
 
 APP_NAME = "Plume"
-APP_VERSION = "1.93"
+APP_VERSION = "1.94"
 APP_TITLE = "Plume \u2014 French \u2194 English conversation helper"
 # Ensure this release metadata aligns with COPYRIGHT and LICENSE.
 APP_COPYRIGHT = (
@@ -2396,6 +2396,29 @@ WRITING_STRENGTH_SOURCE_LED = "Source-led"
 WRITING_STRENGTHS = (WRITING_STRENGTH_SOURCE_LED, "Light", "Balanced")
 WRITING_ROLES = ("General", "Friend", "Colleague", "Customer")
 
+# --- Writing style presets (v1.94, notes_036 Proposal 3) ---------------------
+# Mode + Strength + Role + Tones only: a preset never touches Direction,
+# Formality, Me/You gender or Situation, and applying one never translates.
+# Built-ins are fixed; up to MAX_USER_WRITING_PRESETS of the user's own live in
+# the config. starter_text is opt-in and empty unless the user chose to save it.
+WRITING_PRESET_PLACEHOLDER = "Style\u2026"
+MAX_USER_WRITING_PRESETS = 16
+WRITING_PRESET_STARTER_MAX_CHARS = 300
+WRITING_PRESETS = (
+    {"name": "Source-led neutral", "mode": "Translate",
+     "strength": "Source-led", "role": "General", "tones": ()},
+    {"name": "ESO friendly chat", "mode": "Translate",
+     "strength": "Light", "role": "Friend", "tones": ("Warm", "Playful")},
+    {"name": "Warm friend", "mode": "Translate",
+     "strength": "Balanced", "role": "Friend", "tones": ("Warm", "Reassuring")},
+    {"name": "Courteous colleague", "mode": "Translate",
+     "strength": "Balanced", "role": "Colleague",
+     "tones": ("Courteous", "Precise")},
+    {"name": "Proofread & translate",
+     "mode": "Correct English then translate",
+     "strength": "Light", "role": "General", "tones": ("Precise",)},
+)
+
 # Confidence values the model may report for language detection.
 CONFIDENCE_VALUES = ("high", "medium", "low")
 
@@ -2795,6 +2818,7 @@ DEFAULT_CONFIG = {
     "keep_as_is_terms": [],
     "translation_glossary": [],
     "conversation_presets": [],
+    "user_writing_presets": [],
     "phrasebooks": [],
     "save_local_history": False,
     "max_input_chars": DEFAULT_MAX_INPUT_CHARS,
@@ -3136,6 +3160,9 @@ def load_config():
     )
     config["conversation_presets"] = normalise_conversation_presets(
         config.get("conversation_presets")
+    )
+    config["user_writing_presets"] = normalise_user_writing_presets(
+        config.get("user_writing_presets")
     )
     config["phrasebooks"] = normalise_phrasebooks(config.get("phrasebooks"))
     # C1 (notes_032): consent and history storage turn on only from a genuine
@@ -4604,6 +4631,136 @@ def normalise_conversation_presets(value) -> list:
         if len(out) >= MAX_CONVERSATION_PRESETS:
             break
     return out
+
+
+def _clean_starter_text(value) -> str:
+    """Starter text: plain, trimmed, at most 300 characters ("" otherwise)."""
+    if not isinstance(value, str):
+        return ""
+    text = "".join(ch for ch in value.replace("\r\n", "\n").replace("\r", "\n")
+                   if ch == "\n" or ch >= " ").strip()
+    return text[:WRITING_PRESET_STARTER_MAX_CHARS].rstrip()
+
+
+def _builtin_writing_names() -> set:
+    return {preset["name"].casefold() for preset in WRITING_PRESETS}
+
+
+def normalise_writing_preset(entry):
+    """A clean user writing preset, or None when it cannot be salvaged.
+
+    Choices outside the fixed lists fall back to the Source-led defaults;
+    tones go through validate_tones; a missing id is generated."""
+    if not isinstance(entry, dict):
+        return None
+    name = _safe_short_string(entry.get("name"), PRESET_NAME_MAX)
+    if not name:
+        return None
+    ident = entry.get("id")
+    if not isinstance(ident, str) or not ident.strip():
+        ident = uuid.uuid4().hex
+    profile = normalise_writing_profile(entry)
+    return {
+        "version": 1, "id": ident.strip(), "name": name,
+        "mode": profile["mode"], "strength": profile["strength"],
+        "role": profile["role"], "tones": validate_tones(entry.get("tones")),
+        "starter_text": _clean_starter_text(entry.get("starter_text")),
+    }
+
+
+def normalise_user_writing_presets(value) -> list:
+    """Up to MAX_USER_WRITING_PRESETS clean presets, de-duplicated by id.
+    A name clashing with a built-in, the placeholder or an earlier preset
+    gets a " (2)", " (3)" ... suffix, so menu and delete-by-name stay exact."""
+    if not isinstance(value, list):
+        return []
+    out, seen_ids = [], set()
+    seen_names = _builtin_writing_names() | {WRITING_PRESET_PLACEHOLDER.casefold()}
+    for item in value:
+        clean = normalise_writing_preset(item)
+        if clean is None or clean["id"] in seen_ids:
+            continue
+        base, name, number = clean["name"], clean["name"], 2
+        while name.casefold() in seen_names:
+            suffix = " ({})".format(number)
+            name = base[:PRESET_NAME_MAX - len(suffix)] + suffix
+            number += 1
+        clean["name"] = name
+        seen_ids.add(clean["id"])
+        seen_names.add(name.casefold())
+        out.append(clean)
+        if len(out) >= MAX_USER_WRITING_PRESETS:
+            break
+    return out
+
+
+def writing_preset_menu_values(user_presets) -> list:
+    """Placeholder, then the built-ins, then the user's own names."""
+    names = [preset["name"] for preset in WRITING_PRESETS]
+    names += [preset["name"] for preset in normalise_user_writing_presets(user_presets)]
+    return [WRITING_PRESET_PLACEHOLDER] + names
+
+
+def find_writing_preset(name, user_presets):
+    """(preset, is_builtin) for *name*, or (None, False). Built-ins read the
+    same fields as user presets (tones as a list, starter_text "")."""
+    if not isinstance(name, str):
+        return None, False
+    for preset in WRITING_PRESETS:
+        if preset["name"] == name:
+            return dict(preset, tones=list(preset["tones"]), starter_text=""), True
+    for preset in normalise_user_writing_presets(user_presets):
+        if preset["name"] == name:
+            return preset, False
+    return None, False
+
+
+class WritingPresetError(ValueError):
+    """A refused preset change; the message is safe to show the user."""
+
+
+def upsert_user_writing_preset(presets, name, mode, strength, role, tones,
+                               starter_text=None, preset_id=None) -> list:
+    """The preset list with this style saved (v1.94). Updates in place when
+    *preset_id* or the case-folded *name* matches a user preset (its id is
+    kept; *starter_text* None keeps the old one); otherwise appends. Refuses a
+    built-in or placeholder name, an empty name and a full list."""
+    presets = normalise_user_writing_presets(presets)
+    name = _safe_short_string(name, PRESET_NAME_MAX)
+    if not name:
+        raise WritingPresetError("Give the style a name.")
+    folded = name.casefold()
+    if folded in _builtin_writing_names() or folded == WRITING_PRESET_PLACEHOLDER.casefold():
+        raise WritingPresetError("Choose a different name; that one is built in.")
+    target = next((p for p in presets if preset_id and p["id"] == preset_id), None)
+    if target is None:
+        target = next((p for p in presets if p["name"].casefold() == folded), None)
+    other = next((p for p in presets
+                  if p["name"].casefold() == folded and p is not target), None)
+    if other is not None:
+        raise WritingPresetError("Choose a different name; that one is in use.")
+    if target is None and len(presets) >= MAX_USER_WRITING_PRESETS:
+        raise WritingPresetError(
+            "Delete a style before saving another ({} max).".format(
+                MAX_USER_WRITING_PRESETS))
+    fresh = normalise_writing_preset({
+        "id": target["id"] if target else None, "name": name, "mode": mode,
+        "strength": strength, "role": role, "tones": tones,
+        "starter_text": (target["starter_text"] if target and starter_text is None
+                         else starter_text),
+    })
+    if fresh is None:
+        raise WritingPresetError("Give the style a name.")
+    if target is None:
+        return presets + [fresh]
+    return [fresh if p is target else p for p in presets]
+
+
+def delete_user_writing_preset(presets, name) -> list:
+    """The list without the user preset called *name* (built-ins are never
+    in it, so nothing else can be removed)."""
+    return [p for p in normalise_user_writing_presets(presets)
+            if p["name"] != name]
 
 
 def keep_as_is_pattern(term: str):
@@ -9145,6 +9302,9 @@ if GUI_AVAILABLE:
                 self._config["conversation_presets"] = normalise_conversation_presets(
                     master.config_data.get("conversation_presets", [])
                 )
+                self._config["user_writing_presets"] = normalise_user_writing_presets(
+                    master.config_data.get("user_writing_presets", [])
+                )
                 # v1.83: Capture chat remembers its area as it goes; a stale
                 # snapshot here must not forget a newer one.
                 self._config["capture_last_area"] = normalise_capture_area(
@@ -11879,10 +12039,30 @@ if GUI_AVAILABLE:
             remember_row = ctk.CTkFrame(left, fg_color="transparent")
             remember_row.grid(row=7, column=0, sticky="ew", padx=12, pady=(6, 0))
             remember_row.grid_columnconfigure(0, weight=1)
+            # v1.94: Style presets (Mode + Strength + Role + Tones) share this
+            # row, on its empty left half: no extra height.
+            style_box = ctk.CTkFrame(remember_row, fg_color="transparent")
+            style_box.grid(row=0, column=0, sticky="w")
+            self.style_var = ctk.StringVar(value=WRITING_PRESET_PLACEHOLDER)
+            self.style_menu = ctk.CTkOptionMenu(
+                style_box, values=writing_preset_menu_values(
+                    self.config_data.get("user_writing_presets")),
+                variable=self.style_var, width=130,
+                command=self._apply_writing_preset,
+            )
+            self.style_menu.grid(row=0, column=0, padx=(0, 4))
+            ctk.CTkButton(
+                style_box, text="Save\u2026", width=56, fg_color="gray30",
+                command=self._save_writing_preset_dialog,
+            ).grid(row=0, column=1, padx=(0, 4))
+            ctk.CTkButton(
+                style_box, text="Delete", width=56, fg_color="gray30",
+                command=self._delete_writing_preset,
+            ).grid(row=0, column=2)
             ctk.CTkButton(
                 remember_row, text="Remember tones and profile", width=180,
                 fg_color="gray30", command=self._remember_register_defaults,
-            ).grid(row=0, column=0, sticky="e")
+            ).grid(row=0, column=1, sticky="e", padx=(8, 0))
 
             # Texting chip strip (v1.61, notes_026 2.E): one-tap insert-at-
             # caret for the most common texting shorthand, so the full
@@ -12952,6 +13132,116 @@ if GUI_AVAILABLE:
                 text="Tones and writing profile remembered for next launch."
             )
             self.advisory.grid()
+
+        # --- writing style presets (v1.94) ----------------------------------
+
+        def _style_notice(self, text):
+            self.advisory.configure(text=text)
+            self.advisory.grid()
+
+        def _refresh_style_menu(self, select=WRITING_PRESET_PLACEHOLDER):
+            self.style_menu.configure(values=writing_preset_menu_values(
+                self.config_data.get("user_writing_presets")))
+            self.style_var.set(select)
+
+        def _apply_writing_preset(self, value):
+            """Set Mode, Strength, Role and Tones from a style. Direction,
+            Formality, Me/You gender and Situation stay as they are, and
+            nothing is translated. Starter text, when the style has one, goes
+            into an empty input at once and replaces a draft only after a
+            confirmation."""
+            preset, _builtin = find_writing_preset(
+                value, self.config_data.get("user_writing_presets"))
+            if preset is None:
+                return
+            tones = validate_tones(preset["tones"])
+            for var, tone in zip(self.tone_vars,
+                                 tones + [TONE_NONE] * (MAX_TONES - len(tones))):
+                var.set(tone)
+            for key in ("mode", "strength", "role"):
+                self._writing_vars[key].set(preset[key])
+            starter = preset.get("starter_text") or ""
+            if starter:
+                current = self._input_text()
+                if (not current.strip()
+                        or not reply_should_keep_draft(current, self._result_source_text)
+                        or messagebox.askyesno(
+                            "Style", "Replace what you have typed with this "
+                            "style's starter text?", parent=self)):
+                    self.input_box.delete("1.0", "end")
+                    self.input_box.insert("1.0", starter)
+                    self._on_input_change()
+            self._on_toolbar_change()
+
+        def _commit_writing_presets(self, presets, select):
+            """Save the list; publish it in memory only if the write worked."""
+            candidate = dict(self.config_data)
+            candidate["user_writing_presets"] = presets
+            try:
+                save_config(candidate)
+            except (ConfigError, OSError):
+                messagebox.showerror(
+                    "Style", "Styles could not be saved. No changes were applied.",
+                    parent=self)
+                return False
+            self.config_data = candidate
+            self._refresh_style_menu(select)
+            return True
+
+        def _save_writing_preset_dialog(self):
+            """Save the live Mode, Strength, Role and Tones as a style. The
+            name of a style of yours updates it; a new name while one of yours
+            is selected offers to rename it; the input text is saved as
+            starter text only if you say yes (it is kept in the config)."""
+            dialog = ctk.CTkInputDialog(text="Name this style:", title="Save style")
+            name = _safe_short_string(dialog.get_input(), PRESET_NAME_MAX)
+            if not name:
+                return
+            presets = normalise_user_writing_presets(
+                self.config_data.get("user_writing_presets"))
+            chosen, builtin = find_writing_preset(self.style_var.get(), presets)
+            selected_id = chosen["id"] if chosen and not builtin else None
+            exists = any(p["name"].casefold() == name.casefold() for p in presets)
+            target_id = None
+            if exists:
+                if not messagebox.askyesno(
+                        "Save style", "Update the style \"{}\"?".format(name),
+                        parent=self):
+                    return
+            elif selected_id and messagebox.askyesno(
+                    "Save style", "Rename \"{}\" to \"{}\"? Choose No to save a "
+                    "new style instead.".format(chosen["name"], name), parent=self):
+                target_id = selected_id
+            starter = None
+            typed = self._input_text().strip()
+            if typed and len(typed) <= WRITING_PRESET_STARTER_MAX_CHARS:
+                starter = typed if messagebox.askyesno(
+                    "Save style", "Also keep the text in the input box as this "
+                    "style's starter text? It is stored in plume_config.json.",
+                    default="no", parent=self) else (None if exists or target_id else "")
+            profile = self._current_writing_profile()
+            try:
+                updated = upsert_user_writing_preset(
+                    presets, name, profile["mode"], profile["strength"],
+                    profile["role"], self._current_tones(),
+                    starter_text=starter, preset_id=target_id)
+            except WritingPresetError as exc:
+                messagebox.showinfo("Save style", str(exc), parent=self)
+                return
+            self._commit_writing_presets(updated, select=name)
+
+        def _delete_writing_preset(self):
+            name = self.style_var.get()
+            preset, builtin = find_writing_preset(
+                name, self.config_data.get("user_writing_presets"))
+            if preset is None:
+                return
+            if builtin:
+                self._style_notice("Built-in styles cannot be deleted.")
+                return
+            self._commit_writing_presets(delete_user_writing_preset(
+                self.config_data.get("user_writing_presets"), name),
+                select=WRITING_PRESET_PLACEHOLDER)
 
         def _run_selected_mode(self):
             """Dispatch Translate/Ctrl+Enter via the selected Mode.

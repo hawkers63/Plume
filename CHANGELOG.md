@@ -12,6 +12,13 @@ This file was started on 22 November 2026 from the git commit subjects on
 
 ## [Unreleased]
 
+## [1.94] - 2026-12-16
+
+- **Style presets:** a **Style** dropdown on the remember row sets Mode, Strength, Role and Tones in one go. Five built-in styles (Source-led neutral, ESO friendly chat, Warm friend, Courteous colleague, Proofread & translate) and up to 16 of your own. Direction, Formality, Me/You gender and Situation are never touched, and nothing is translated until you click Translate.
+- **Save, update, rename, delete:** **Save...** stores the current Mode, Strength, Role and Tones under a name. An existing name of yours is updated in place; a new name while one of your styles is selected offers to rename it. **Delete** removes your own styles; built-in names cannot be reused or deleted.
+- **Optional starter text:** when saving, you can choose to keep the text in the input box (up to 300 characters) as that style's starter. It is off unless you say yes, because it is written to `plume_config.json`. Applying a style fills an empty input at once and asks before replacing a draft.
+- **Config:** new key `user_writing_presets` (default empty); Settings keeps the live list when it is saved.
+
 ## [1.93] - 2026-12-16
 
 - **Tone conflicts:** seven pairs now conflict (added Terse + Reassuring, Terse + Courteous, Playful + Direct). The choice you just made wins, as before; saved presets and defaults with a newly conflicting pair are tidied on load.

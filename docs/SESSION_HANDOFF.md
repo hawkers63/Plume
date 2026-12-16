@@ -10,6 +10,20 @@ and Codex CLI. Update it at the end of every session.
 
 ---
 
+## 2026-12-16 (Europe/London) — Claude Code (claude-sonnet-5-5), v1.94
+
+- **Brief:** v1.94 Writing style presets (pasted release plan, notes_036 Proposal 3). Commit locally on `main`; no push until Mark approves.
+- **Done:** constants `WRITING_PRESETS` (5), `MAX_USER_WRITING_PRESETS` 16, `WRITING_PRESET_STARTER_MAX_CHARS` 300, `WRITING_PRESET_PLACEHOLDER`; helpers `normalise_writing_preset`, `normalise_user_writing_presets` (suffix repair for clashing names, id de-dupe, cap), `writing_preset_menu_values`, `find_writing_preset`, `upsert_user_writing_preset` (in place by id or name, keeps starter unless given, refuses built-in/placeholder/empty/over-cap via `WritingPresetError`), `delete_user_writing_preset`. Config key `user_writing_presets` (DEFAULT_CONFIG, load_config, example JSON, Settings re-reads the live list as it does for conversation presets). UI: Style dropdown (130) + Save... (56) + Delete (56) on the left of the remember row, button moved to column 1; `_apply_writing_preset`, `_save_writing_preset_dialog` (update confirm; rename offer only when one of your styles is selected; starter-text question defaults to No and only appears for 1-300 characters of input), `_commit_writing_presets` (publishes only after a successful save), `_delete_writing_preset` (built-ins refused with a note). Applying never translates and never touches Direction, Formality, gender or Situation.
+- **Tests:** 1518 to 1586, all OK (`tests/test_v194_writing_presets.py`, 68; v1.84 layout test slice widened to 1700 characters).
+- **Checked live (Tk, throwaway LOCALAPPDATA, dialogs stubbed):** save, update with starter, rename, built-in name refused, delete, built-in delete note, apply sets the three menus and tones without translating; remember row measures 458 px at a 920 px window against about 438 px needed.
+- **Not checked:** a screenshot of the row, real dialog appearance (CTkInputDialog, message boxes), a live translation under each built-in, the exe.
+- **Known limits:** the dropdown keeps showing the style name after you change a menu by hand (same as conversation presets); starter text is stored in plain text in the config, which is why it asks.
+- **Questions for Mark:** are the five built-ins right? Is the remember row the right place? Does he want starter text at all (it can be removed without touching anything else)?
+- **Files:** plume.py, plume_config.example.json, tests/test_v194_writing_presets.py (new), tests/test_v184_capture_replies.py, version assertions in older tests, CHANGELOG.md, ROADMAP.md, docs/SESSION_HANDOFF.md.
+- **Branch:** `main`, one local commit, not pushed.
+
+---
+
 ## 2026-12-16 (Europe/London) — Claude Code (claude-sonnet-5-5), v1.93
 
 - **Brief:** v1.93 Three-tone blending and tone lint (pasted release plan, notes_036 Proposal 4). Commit locally on `main`; no push until Mark approves.
@@ -58,19 +72,6 @@ and Codex CLI. Update it at the end of every session.
 - **Not checked:** live Claude (French quality, whether it keeps within 350), a real ESO session in Windowed Fullscreen (whether SetForegroundWindow takes focus from the game, and whether it returns to it), a real hotkey press and a real "already in use" clash, real keyboard typing, a second monitor or other DPI scaling, a rebuilt `Plume.exe` (not rebuilt; `dist\Plume.exe` untouched).
 - **Questions for Mark:** none blocking. The bar stays open (locked, "Translating...") until Claude answers so the clipboard is ready the moment it closes; say if you would rather it closed at once and copied later.
 - **Files:** plume.py, plume.spec, plume_config.example.json, tests/test_v190_quick_compose.py (new), tests/test_translator_logic.py, tests/test_v189_conversation_flow.py, CHANGELOG.md, README.md, ROADMAP.md, docs/SESSION_HANDOFF.md. Local only: docs/SESSION_HANDOFF_ARCHIVE.md (v1.85 entry moved there).
-- **Branch:** `main`, one local commit, not pushed or tagged.
-
----
-
-## 2026-12-16 (Europe/London) — Claude Code (claude-opus-5-5), v1.89
-
-- **Brief:** v1.89 Conversation flow (pasted brief, from notes_035 2A/2C): short-term thread memory, three banner reply choices from one Claude call, shorthand gloss, + Phrasebook; strict, backwards-tolerant contract. Commit locally on `main` only; no push, tag or release. Out of scope: v1.90 quick-compose bar, v1.91 coloured channels and whisper filter.
-- **Done:** (1) `ConversationThread`: last 6 lines (their messages and the reply you copied or picked; 160 characters a line, 900 in all), memory only, sent as `recent_conversation` with quiet, Watch and 10-reply suggestions (prompt clause only when there is a thread). Cleared on exit, Watch start, **New conversation** (banner and replies window), the idle gap (`thread_memory_idle_minutes`, default 10, 0 = never) and when switched off; needs `privacy_ack`. A later pick replaces the reply noted for that message. (2) One call returns `replies` (3) and `gloss`; `quick_reply_styles(tone)` labels (Friendly / Brief / Busy; Decline for Polite decline); per-choice validation, v1.86 shape still accepted. Banner: selected choice with its English, the others previewed; 1/2/3 buttons or a click copy (Watch self-reply guard follows; Copy in the 10-reply window now sets it too); re-placed in its corner after a change. (3) `CHAT_SHORTHAND_GLOSSES` (47 terms), `detect_chat_shorthand`; Claude glosses only the rest, kept only if the term is in the message; one line of at most 64 characters. (4) `+ Phrasebook` adds message and reply (sender label dropped, cut at a word to 80 characters) to the working Phrasebook; confirmation on the banner or status line. Countdown label fixed width ("paused" no longer squeezes the header). Settings row: Remember recent chat (memory only) + Forget after. `APP_VERSION` 1.89; example config keys.
-- **Tests:** 1193 to 1255, all OK (`tests/test_v189_conversation_flow.py`, 62 tests). v1.84-v1.88 test stand-ins gained `_remember_turn` / `_show_quick_replies`; the v1.88 version test now checks "at least 1.88"; `test_app_version` 1.89.
-- **Checked live (Tk, Windows 11, 1920x1080, generated events only, throwaway config):** the three-choice banner with gloss in all four corners (dark), light Bottom-right, and a worst-case long banner (Bottom-centre, Top-right): inside the work area and unclipped before and after picks and confirmations; the focus holder stayed foreground in all 28 checks; ex-style flags present; every button `takefocus=0`; 1/2/3 and click-on-text picks; hover pause still bound after redraw; + Phrasebook and New conversation confirm on the banner. Notice and single-reply banners unchanged. Replies window bottom row fits at 640x560 and 520x380; Settings row fits the 560 px dialog. 146/146 checks passed.
-- **Not checked:** live Claude (quality of the three styles and of Claude's glosses, whether it keeps the style order), a real ESO session or Watch cycle, real mouse hover and clicks, a second monitor or other DPI scaling, a frozen `Plume.exe` (not rebuilt).
-- **Questions for Mark:** + Phrasebook adds to the working list (lost on Clear or exit unless saved as a book): auto-save to a named book instead? Long lines are cut to the Phrasebook's 80-character limit: raise it? Thread memory is on by default: keep?
-- **Files:** plume.py, plume_config.example.json, tests/test_v189_conversation_flow.py (new), tests/test_translator_logic.py, tests/test_v184_capture_replies.py, tests/test_v185_ten_replies.py, tests/test_v186_quick_reply_banner.py, tests/test_v187_watch_and_emoticons.py, tests/test_v188_banner_polish_watch_safety.py, CHANGELOG.md, README.md, ROADMAP.md, docs/SESSION_HANDOFF.md. Local only: docs/SESSION_HANDOFF_ARCHIVE.md (v1.84 entry moved there).
 - **Branch:** `main`, one local commit, not pushed or tagged.
 
 ---

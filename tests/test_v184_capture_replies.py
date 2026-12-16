@@ -456,7 +456,7 @@ class TestLayoutWiring(unittest.TestCase):
             self.assertEqual(match.group(1), "heading", name)
             self.assertIn("width=0", src[match.start():match.start() + 200])
         # And the Remember row holds only its own button.
-        row = src.split("remember_row = ctk.CTkFrame(left", 1)[1][:700]
+        row = src.split("remember_row = ctk.CTkFrame(left", 1)[1][:1700]
         self.assertNotIn("Capture chat", row)
         self.assertIn("Remember tones and profile", row)
 
