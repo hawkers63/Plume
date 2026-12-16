@@ -100,6 +100,8 @@ KEY_MIN_VALUE = 170       # HSV value (brightness), 0-255
 KEY_MAX_SATURATION = 60   # HSV saturation, 0-255: white and pale grey text
 # Extra (centre, tolerance) hue windows in degrees for coloured chat channels,
 # such as ((210, 15),) for a blue group channel. Empty: white text only.
+# Plume passes the channels chosen in its Settings instead (plume.CHAT_CHANNELS,
+# v1.91). Keep windows narrow and measured on real crops: scenery leaks in.
 CHAT_HUE_WINDOWS = ()
 MARGIN_PX = 10
 AUTOCONTRAST_CUTOFF = 1   # per cent clipped at each end
@@ -248,6 +250,8 @@ class OcrText:
     mean_conf: float | None
     min_conf: float | None
     words: int
+    # One tuple of word confidences per line of text, in word order (v1.91).
+    line_confs: tuple = ()
 
 
 def parse_tsv(tsv):
@@ -255,9 +259,11 @@ def parse_tsv(tsv):
 
     Words on one TSV line are joined with spaces and lines with newlines.
     Confidence is averaged over the words; layout rows carry -1 and are
-    ignored, as are blank words and malformed rows.
+    ignored, as are blank words and malformed rows. Each line's word
+    confidences are kept too, in step with the text's lines.
     """
     lines, words, confs = [], [], []
+    line_confs, word_confs = [], []
     current = None
     count = 0
     for row in tsv.splitlines():
@@ -275,17 +281,20 @@ def parse_tsv(tsv):
         if key != current:
             if words:
                 lines.append(" ".join(words))
-            current, words = key, []
+                line_confs.append(tuple(word_confs))
+            current, words, word_confs = key, [], []
         words.append(word)
+        word_confs.append(conf)
         count += 1
         if conf >= 0:
             confs.append(conf)
     if words:
         lines.append(" ".join(words))
+        line_confs.append(tuple(word_confs))
     return OcrText(text="\n".join(lines),
                    mean_conf=statistics.fmean(confs) if confs else None,
                    min_conf=min(confs) if confs else None,
-                   words=count)
+                   words=count, line_confs=tuple(line_confs))
 
 
 # ---------------------------------------------------------------------------
@@ -431,10 +440,17 @@ PIPELINES = {
 }
 
 
-def apply_pipeline(img, name):
-    """Run the named pipeline's steps in order (KeyError for an unknown name)."""
+def apply_pipeline(img, name, hue_windows=None):
+    """Run the named pipeline's steps in order (KeyError for an unknown name).
+
+    *hue_windows*, when given, replaces CHAT_HUE_WINDOWS in the colour key
+    step: the coloured chat channels chosen in Plume's Settings (v1.91).
+    """
     for step in PIPELINES[name]:
-        img = STEPS[step](img)
+        if step == "key" and hue_windows is not None:
+            img = colour_key(img, hue_windows=tuple(hue_windows))
+        else:
+            img = STEPS[step](img)
     return img
 
 
@@ -582,10 +598,20 @@ _OPEN = r"[\[\(\{\|]"
 _CLOSE = r"[\]\)\}\|]"
 _NAME = r"[^\n\[\]\(\)\{\}\|:]{1,48}?"
 _VERB = r"(?:says|dit|whispers|chuchote|yells|crie)\b"
+# v1.91: a channel word after the name, as in "[Name] zone: ". Tesseract
+# misreads "zone" ("once", "7onc", "z0ne"), so a short pattern stands in for
+# it; the name may hold a misread colon ("[Aaa: Bbb]"). The colon after the
+# channel word is required, though it may be read as ";", "." or ",".
+_CHANNEL_NAME = r"[^\n\[\]\(\)\{\}\|]{1,48}?"
+_CHANNEL = (r"(?:[z27sil]?[o0]n[ce]{1,2}|groupe?|party|guilde?\s*\d?|"
+            r"officer\s*\d?|officier\s*\d?)")
 _LABELS = (
     # "[Name] says: ", tolerant of a misread or missing bracket or colon.
     re.compile(r"^\s*(?:{o}{n}{c}?|{n}{c})\s*{v}\s*[:;.,]?\s*".format(
         o=_OPEN, n=_NAME, c=_CLOSE, v=_VERB), re.IGNORECASE),
+    # "[Name] zone: " and other channel words, tolerant of misreads (v1.91).
+    re.compile(r"^\s*(?:{o}{n}{c}?|{n}{c})\s*{ch}\s*[:;.,]\s*".format(
+        o=_OPEN, n=_CHANNEL_NAME, c=_CLOSE, ch=_CHANNEL), re.IGNORECASE),
     # "[Zone] [Name]: " and "[Name]: ".
     re.compile(r"^\s*(?:{o}{n}{c}\s*){{1,2}}[:;]\s*".format(o=_OPEN, n=_NAME, c=_CLOSE)),
 )

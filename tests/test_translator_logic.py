@@ -6763,7 +6763,7 @@ class TestPitchPreservingSpeechWiring(_SourceGuards, unittest.TestCase):
         self.assertIn('preserve_pitch=bool(self.config_data.get("preserve_speech_pitch"))', body)
 
     def test_app_version(self):
-        self.assertEqual(plume.APP_VERSION, "1.90")
+        self.assertEqual(plume.APP_VERSION, "1.91")
 
 
 class _TempFiles:

@@ -221,6 +221,8 @@ class CaptureReading:
     mean_conf: float | None
     seconds: float
     saved_path: str = ""  # debug image, only when a debug folder was given
+    # Word confidences, one tuple per line of text (v1.91); empty if unknown.
+    line_confs: tuple = ()
 
 
 def grab_area(bbox, grab=None):
@@ -281,14 +283,22 @@ def dim_frozen(frozen, size, strength=CAPTURE_DIM):
     return Image.blend(shown, Image.new("RGB", shown.size, "black"), strength)
 
 
-def preprocess(img):
-    """The measured pipeline, run by tools/ocr_poc.py's own code."""
+def preprocess(img, hue_windows=None):
+    """The measured pipeline, run by tools/ocr_poc.py's own code.
+
+    *hue_windows*: (centre, tolerance) hue windows of the coloured chat
+    channels chosen in Settings (v1.91). None keeps the measured white/pale
+    key exactly as it was.
+    """
+    if hue_windows:
+        return _poc.apply_pipeline(img, OCR_PIPELINE, hue_windows=tuple(hue_windows))
     return _poc.apply_pipeline(img, OCR_PIPELINE)
 
 
-def read_image(img, tesseract_path, timeout=OCR_TIMEOUT, runner=None):
+def read_image(img, tesseract_path, timeout=OCR_TIMEOUT, runner=None,
+               hue_windows=None):
     """OCR one image with the measured settings; returns an OcrText."""
-    png = _poc.png_bytes(preprocess(img))
+    png = _poc.png_bytes(preprocess(img, hue_windows))
     tesseract = _poc.Tesseract(resolve_tesseract_path(tesseract_path),
                                timeout=timeout, runner=runner)
     try:
@@ -302,7 +312,7 @@ def read_image(img, tesseract_path, timeout=OCR_TIMEOUT, runner=None):
 
 def capture_and_read(bbox, tesseract_path, timeout=OCR_TIMEOUT, debug_dir=None,
                      grab=None, runner=None, clock=time.perf_counter, now=None,
-                     frozen=None):
+                     frozen=None, hue_windows=None):
     """Cut the area from the frozen still (or grab it when no still is
     given), optionally keep a debug copy, and read it.
 
@@ -312,10 +322,13 @@ def capture_and_read(bbox, tesseract_path, timeout=OCR_TIMEOUT, debug_dir=None,
     started = clock()
     img = crop_frozen(frozen, bbox) if frozen is not None else grab_area(bbox, grab)
     saved = save_debug_capture(img, debug_dir, now) if debug_dir else ""
-    reading = read_image(img, tesseract_path, timeout, runner)
-    return CaptureReading(raw_text=reading.text, text=tidy_reading(reading.text),
+    reading = read_image(img, tesseract_path, timeout, runner,
+                         hue_windows=hue_windows)
+    text, line_confs = _tidy_with_confidences(reading)
+    return CaptureReading(raw_text=reading.text, text=text,
                           mean_conf=reading.mean_conf,
-                          seconds=clock() - started, saved_path=saved)
+                          seconds=clock() - started, saved_path=saved,
+                          line_confs=line_confs)
 
 
 # --- Background watch text-mask change gate (v1.87) ------------------------
@@ -326,14 +339,18 @@ WATCH_DIFF_THRESHOLD = 0.015
 WATCH_MIN_PIXEL_DELTA = 20
 
 
-def text_mask_signature(img, grid=WATCH_SIGNATURE_GRID):
+def text_mask_signature(img, grid=WATCH_SIGNATURE_GRID, hue_windows=None):
     """Compact signature of isolated chat-text pixels: (bytes, fg_cell_count).
 
     Uses the HSV colour key (black text on white) rather than raw RGB pixels
     so moving 3D scenery behind ESO's semi-transparent chat box does not
-    trigger OCR.
+    trigger OCR. *hue_windows* must be the ones OCR uses (v1.91), so the
+    camera-motion guard sees exactly the text Tesseract will read.
     """
-    mask = _poc.colour_key(img)
+    if hue_windows:
+        mask = _poc.colour_key(img, hue_windows=tuple(hue_windows))
+    else:
+        mask = _poc.colour_key(img)
     small = mask.resize(tuple(grid))
     raw = small.tobytes()
     fg_cells = sum(1 for px in raw if px < 250)
@@ -369,28 +386,32 @@ def capture_and_read_if_changed(bbox, tesseract_path, previous_sig=None,
                                 timeout=OCR_TIMEOUT, debug_dir=None,
                                 grab=None, runner=None,
                                 clock=time.perf_counter, now=None,
-                                signature_fn=None):
+                                signature_fn=None, hue_windows=None):
     """Grab *bbox*, check its text-mask signature, and run OCR only if changed.
 
     Returns (signature, CaptureReading_or_None). Meant for a Watch-mode worker
-    thread; raises CaptureError on grab or OCR failure.
+    thread; raises CaptureError on grab or OCR failure. *hue_windows* (v1.91)
+    goes to both the signature and the OCR, so they key the same text.
     """
     started = clock()
     img = grab_area(bbox, grab)
     sig = (
         signature_fn(img) if callable(signature_fn)
-        else text_mask_signature(img)
+        else text_mask_signature(img, hue_windows=hue_windows)
     )
     if not mask_signature_changed(previous_sig, sig):
         return sig, None
     saved = save_debug_capture(img, debug_dir, now) if debug_dir else ""
-    reading = read_image(img, tesseract_path, timeout, runner)
+    reading = read_image(img, tesseract_path, timeout, runner,
+                         hue_windows=hue_windows)
+    text, line_confs = _tidy_with_confidences(reading)
     return sig, CaptureReading(
         raw_text=reading.text,
-        text=tidy_reading(reading.text),
+        text=text,
         mean_conf=reading.mean_conf,
         seconds=clock() - started,
         saved_path=saved,
+        line_confs=line_confs,
     )
 
 
@@ -426,6 +447,11 @@ def tidy_reading(text):
     if not isinstance(text, str):
         return ""
     lines = [line.rstrip() for line in text.splitlines()]
+    return "\n".join(lines[index] for index in _tidy_kept(lines))
+
+
+def _tidy_kept(lines):
+    """Indices of the lines tidy_reading keeps."""
     labelled = [i for i, line in enumerate(lines)
                 if _poc.split_sender_label(line)[0]]
     first_label = labelled[0] if labelled else 0
@@ -435,8 +461,25 @@ def tidy_reading(text):
             continue
         if index < first_label and not _LETTER_RUN.search(line):
             continue
-        kept.append(line)
-    return "\n".join(kept)
+        kept.append(index)
+    return kept
+
+
+def _tidy_with_confidences(reading):
+    """(tidied text, word confidences of each kept line) for a reading (v1.91).
+
+    The confidences stay in step with the kept lines. A reading without them,
+    or with a different number of lines, gives none.
+    """
+    text = getattr(reading, "text", "")
+    if not isinstance(text, str):
+        return "", ()
+    lines = [line.rstrip() for line in text.splitlines()]
+    kept = _tidy_kept(lines)
+    confs = tuple(getattr(reading, "line_confs", None) or ())
+    aligned = bool(confs) and len(confs) == len(lines)
+    return ("\n".join(lines[index] for index in kept),
+            tuple(confs[index] for index in kept) if aligned else ())
 
 
 # ---------------------------------------------------------------------------

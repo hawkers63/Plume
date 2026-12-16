@@ -11,7 +11,7 @@ protection; changes reviewed and pushed manually per `AGENTS.md` (no auto-push).
 
 ---
 
-**Current version:** `v1.90` (Quick-compose bar, + Phrasebook into a named book, 350-character Phrasebook entries). `v1.89` (Conversation flow: thread memory, three banner reply choices, shorthand gloss and + Phrasebook), `v1.88` (Banner polish and Watch safety), `v1.87` (ESO-safe ASCII emoticons and opt-in Watch chat), `v1.86` (Same-area capture hotkey, quiet auto-reply and banner), `v1.85` (Ten replies, quick pick and copy), `v1.84` (Capture fixes and five ready-to-send replies), `v1.83` (ESO chat capture to translation) and `v1.82` (OCR proof of concept) are pushed and tagged, as are `v1.81` (Reliability follow-ups) and `v1.80` (Bug-hunt fixes from notes_032). Every release from notes_031 is now built (audited against `plume.py` v1.73).
+**Current version:** `v1.91` (Coloured chat channels and garbled-OCR rejection in Watch), committed locally and awaiting review before any push or tag. `v1.90` (Quick-compose bar, + Phrasebook into a named book, 350-character Phrasebook entries), `v1.89` (Conversation flow: thread memory, three banner reply choices, shorthand gloss and + Phrasebook), `v1.88` (Banner polish and Watch safety), `v1.87` (ESO-safe ASCII emoticons and opt-in Watch chat), `v1.86` (Same-area capture hotkey, quiet auto-reply and banner), `v1.85` (Ten replies, quick pick and copy), `v1.84` (Capture fixes and five ready-to-send replies), `v1.83` (ESO chat capture to translation) and `v1.82` (OCR proof of concept) are pushed and tagged, as are `v1.81` (Reliability follow-ups) and `v1.80` (Bug-hunt fixes from notes_032). Every release from notes_031 is now built (audited against `plume.py` v1.73).
 
 > **Archive:** Full release specs (`v1.1` through `v1.72`; the v1.73 section stays below in this file) and sequencing notes live verbatim in [`ROADMAP_ARCHIVE.md`](ROADMAP_ARCHIVE.md).
 
@@ -62,8 +62,16 @@ not drop-ins; each release below lists the corrections they need.
   goes in `build_speech_wav_bytes`, not there. Update `speech_rate_note` (v1.72) so the
   pitch caveat disappears when preservation is on.
 
-- **v1.91 — Coloured chat channels (queued).** Needs real chat crops to measure narrow
-  hue windows per channel; adds a whisper / mention-only Watch filter.
+- **v1.91 — Coloured chat channels and garbled-OCR rejection in Watch.** *Built.*
+  Zone (and group, guild, officer) sender labels, tolerant of OCR misreads, so
+  ignore-my-name and wrapped lines work for zone chat; a local quality gate before
+  the French check (length, chat-window text, timestamps, links, adverts, symbols,
+  mixed scripts, garbled words, known-word share, Tesseract word confidence, French
+  evidence) so fragments no longer alert; Settings **Chat colours read** from one
+  table: measured zone text is white, so the default key is unchanged, and an
+  optional narrow **Gold links** window (57° ± 3°); opt-in local Watch debug log.
+  **Not planned:** the whisper / mention-only Watch filter (notes_035): Mark does not
+  monitor whispers, tells or mentions.
 - **v1.90 — Quick-compose bar and Phrasebook follow-ups.** *Built.* Optional global
   hotkey (blank by default) or tray item opens a one-line bar: English in, ESO French
   copied, focus returned to the game; + Phrasebook saves into a named book (default

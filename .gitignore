@@ -52,3 +52,6 @@ docs/SESSION_HANDOFF_ARCHIVE.md
 # samples folder is under notes/ (ignored above); these cover any other --samples.
 ocr_report.md
 ocr_report.csv
+
+# Opt-in Watch debug log (v1.91): local only, can contain chat text.
+plume_watch_debug.log*

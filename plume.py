@@ -59,7 +59,7 @@ import urllib.error
 import urllib.request
 import uuid
 import wave
-from collections import Counter
+from collections import Counter, namedtuple
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 
@@ -116,7 +116,7 @@ except Exception:  # pragma: no cover
 # ===========================================================================
 
 APP_NAME = "Plume"
-APP_VERSION = "1.90"
+APP_VERSION = "1.91"
 APP_TITLE = "Plume \u2014 French \u2194 English conversation helper"
 # Ensure this release metadata aligns with COPYRIGHT and LICENSE.
 APP_COPYRIGHT = (
@@ -437,6 +437,51 @@ WATCH_NO_KEY_MESSAGE = (
     "Watch chat needs a Claude API key. Add one in Settings (or set "
     "ANTHROPIC_API_KEY) before starting background monitoring."
 )
+# --- Coloured chat channels and the garbled-OCR gate (v1.91) ---------------
+# Chat colours the capture colour key keeps: (name, Settings label, hue
+# window). None: the channel's text is white or pale grey, which the base
+# key already keeps, so it is always read. A (centre, tolerance) window in
+# degrees must be narrow and measured on real crops with tools/ocr_poc.py,
+# or bright scenery of a nearby hue leaks in. Measured on the 2026-12-16
+# in-game crops: zone text is pale cream (saturation at most 46 of 255, under
+# the key's 60), so it needs no window; gold link text sits at 56-60 degrees
+# and the bright yellow-green scenery at 63-72 degrees. Whispers, tells and
+# mentions are deliberately not offered.
+CHAT_CHANNELS = (
+    ("say", "Say", None),
+    ("zone", "Zone", None),
+    ("links", "Gold links", (57, 3)),
+)
+DEFAULT_CHAT_CHANNELS = ("say", "zone")
+# Watch's quality gate judges a message body (sender and channel label
+# removed) before the French check, so OCR fragments and garbled lines never
+# alert. From the same samples: six false alerts were one or two characters
+# long ("Le"-shaped), a stray OCR accent made an English advert look French,
+# and a Cyrillic advert came out as upper-case Latin gibberish whose words
+# Tesseract mostly scored below 40.
+WATCH_GATE_MIN_LETTERS = 3              # fewer letters: a fragment
+WATCH_GATE_MIN_LONG_WORD = 3            # a one- or two-word body needs a word this long
+WATCH_GATE_REAL_RATIO_MIN_WORDS = 3     # the real-word ratio applies from this many words
+WATCH_GATE_MIN_REAL_RATIO = 0.4         # known French, English or ESO chat words
+WATCH_GATE_SINGLE_SIGNAL_FRENCH_RATIO = 0.5  # one French signal alone needs this share
+WATCH_GATE_MAX_SYMBOL_RATIO = 0.4       # digits, symbols and non-Latin letters
+WATCH_GATE_MAX_NOISY_SHARE = 0.3        # words with erratic case or fused digits
+WATCH_GATE_ERRATIC_CASE_FLIPS = 2       # lower-to-upper changes inside one word
+WATCH_GATE_MIN_WORD_CONF = 40           # Tesseract word confidence, 0-100
+WATCH_GATE_MAX_LOW_CONF_SHARE = 0.5     # more low-confidence words than this: reject
+WATCH_GATE_MAX_LINK_SHARE = 0.6         # text inside [links]
+WATCH_GATE_ADVERT_KEYWORDS = 3          # distinct guild-advert words
+# Opt-in local log of each Watch decision (never sent anywhere).
+WATCH_DEBUG_LOG_FILENAME = "plume_watch_debug.log"
+WATCH_DEBUG_LOG_MAX_BYTES = 256 * 1024  # then rotated to one .1 file
+WATCH_DEBUG_LOG_TEXT_CHARS = 160
+WATCH_DEBUG_LOG_HEADER = (
+    "# Plume Watch debug log: one line per chat message Watch judged.\n"
+    "# Local only and never sent anywhere. It can contain chat text and player\n"
+    "# names, so do not share it. Turn it off in Settings.\n"
+    "# Columns: time, decision (alert, accept, reject, skip), reasons, measures,\n"
+    "# sender label, message.\n"
+)
 CAPTURE_PANEL_CAPTION = (
     "What Tesseract read. Highlighted words were changed or dropped before "
     "translation."
@@ -702,6 +747,35 @@ def coerce_watch_ignore_sender(value) -> str:
     return cleaned
 
 
+def coerce_chat_channels(value) -> list:
+    """Chosen chat-colour channels, in CHAT_CHANNELS order (v1.91).
+
+    White channels are always read, so they are always listed; unknown
+    names are dropped, and anything but a list of names gives the default.
+    """
+    if not isinstance(value, (list, tuple)):
+        value = DEFAULT_CHAT_CHANNELS
+    wanted = {item.strip().casefold() for item in value if isinstance(item, str)}
+    return [name for name, _label, window in CHAT_CHANNELS
+            if window is None or name in wanted]
+
+
+def chat_channel_always_on(name) -> bool:
+    """True for a white channel: the base colour key always reads it."""
+    return any(key == name and window is None for key, _label, window in CHAT_CHANNELS)
+
+
+def chat_hue_windows(channels) -> tuple:
+    """The (centre, tolerance) hue windows of the chosen coloured channels.
+
+    Empty for the default channels, so the colour key is exactly v1.90's.
+    The same windows go to OCR and to Watch's camera-motion guard.
+    """
+    chosen = coerce_chat_channels(channels)
+    return tuple(window for name, _label, window in CHAT_CHANNELS
+                 if window is not None and name in chosen)
+
+
 _ESO_INPUT_BAR_RE = re.compile(
     r"^\s*(?:say|zone|group|yell|whisper|tell|guild\s*\d?|officer\s*\d?|"
     r"dire|groupe|crier|chuchoter)\s*:",
@@ -732,24 +806,51 @@ def split_chat_messages(text: str) -> list:
     joined onto that message. Unbracketed ESO input-bar lines ('Say: ...')
     are skipped so Watch mode never reacts to text the user is typing.
     """
+    return [(label, body) for label, body, _confs in _chat_message_records(text)]
+
+
+def _line_tail_confs(line_confs, part: str) -> tuple:
+    """The word confidences of *part*, the last words of its line (v1.91).
+
+    Lines are Tesseract's words joined by spaces, so a message body is the
+    tail of its line. Missing or misaligned confidences give ().
+    """
+    count = len(part.split())
+    if not count or not line_confs or count > len(line_confs):
+        return ()
+    return tuple(line_confs[-count:])
+
+
+def _chat_message_records(text: str, line_confs=None) -> list:
+    """(sender_label, body, word_confidences) for each message (v1.91).
+
+    split_chat_messages' rules. *line_confs* holds Tesseract's word
+    confidences for each line of *text*; each message keeps those of its own
+    words, not of its label.
+    """
     if not isinstance(text, str) or not text.strip():
         return []
-    messages = []
-    for raw_line in text.splitlines():
+    confs = list(line_confs) if isinstance(line_confs, (list, tuple)) else []
+    records = []
+    for index, raw_line in enumerate(text.splitlines()):
         line = raw_line.strip()
         if not line:
             continue
+        line_conf = confs[index] if index < len(confs) else None
         label, body = _split_one_sender_label(line)
         if label:
-            messages.append([label.strip(), body.strip()])
+            body = body.strip()
+            records.append([label.strip(), body,
+                            list(_line_tail_confs(line_conf, body))])
             continue
         if _ESO_INPUT_BAR_RE.match(line):
             continue
-        if messages and messages[-1][0]:
-            messages[-1][1] = (messages[-1][1] + " " + line).strip()
+        if records and records[-1][0]:
+            records[-1][1] = (records[-1][1] + " " + line).strip()
+            records[-1][2].extend(_line_tail_confs(line_conf, line))
         else:
-            messages.append(["", line])
-    return [(lbl, msg) for lbl, msg in messages if msg]
+            records.append(["", line, list(_line_tail_confs(line_conf, line))])
+    return [(lbl, msg, tuple(found)) for lbl, msg, found in records if msg]
 
 
 def sender_matches_ignore(label: str, ignore_name: str) -> bool:
@@ -786,43 +887,60 @@ def select_new_watch_message(ocr_text: str, seen_messages, *,
                              ignore_sender: str = "",
                              last_copied_reply: str = "",
                              similarity: float = WATCH_SIMILARITY_THRESHOLD,
-                             max_seen: int = WATCH_SEEN_MAX_ENTRIES) -> tuple:
+                             max_seen: int = WATCH_SEEN_MAX_ENTRIES,
+                             line_confs=None, on_verdict=None) -> tuple:
     """Find the newest unseen French message in *ocr_text* (v1.87).
 
     Returns (chosen_message_or_None, updated_seen_list). Skips previously
     seen lines (fuzzy match), messages from *ignore_sender*, unsent ESO
     input-bar lines, and messages matching *last_copied_reply* (so Plume
     never replies to the French reply you just pasted and sent).
+
+    v1.91: every unseen message passes assess_watch_message (the quality
+    gate, then the French check) with its own word confidences from
+    *line_confs*. *on_verdict*, when given, receives a WatchCandidate for
+    each message judged or newly skipped, in chat order (the debug log).
     """
     seen = [s for s in (seen_messages or ()) if isinstance(s, str) and s]
     norm_copied = _normalise_watch_key(last_copied_reply)
-    messages = split_chat_messages(ocr_text)
     unseen = []
-    for label, body in messages:
+    events = []
+    for label, body, confs in _chat_message_records(ocr_text, line_confs):
         norm = _normalise_watch_key(body)
         if not norm:
             continue
         if sender_matches_ignore(label, ignore_sender):
             if not _watch_matches_any(norm, seen, similarity):
                 seen.append(norm)
+                events.append(WatchCandidate(label, body, "skip", ("own-name",)))
             continue
         if (norm_copied
                 and difflib.SequenceMatcher(None, norm, norm_copied).ratio()
                 >= WATCH_SELF_REPLY_SIMILARITY):
             if not _watch_matches_any(norm, seen, similarity):
                 seen.append(norm)
+                events.append(WatchCandidate(label, body, "skip", ("own-reply",)))
             continue
         if _watch_matches_any(norm, seen, similarity):
             continue
         seen.append(norm)
         full = (label + " " + body).strip() if label else body
-        unseen.append((body, full))
+        unseen.append((len(events), label, body, full, confs))
+        events.append(None)  # filled in below, newest first
     if len(seen) > max_seen:
         seen = seen[-max_seen:]
-    for body, full in reversed(unseen):
-        if looks_like_french(body):
-            return full, seen
-    return None, seen
+    chosen = None
+    for slot, label, body, full, confs in reversed(unseen):
+        verdict = assess_watch_message(body, confs)
+        if verdict.accepted and chosen is None:
+            chosen, decision = full, "alert"
+        else:
+            decision = "accept" if verdict.accepted else "reject"
+        events[slot] = WatchCandidate(label, body, decision, verdict.reasons, verdict)
+    if callable(on_verdict):
+        for event in events:
+            on_verdict(event)
+    return chosen, seen
 
 
 # --- Local French detection for quiet chat capture (v1.86) -----------------
@@ -846,6 +964,14 @@ _FALLBACK_LABEL_RES = (
         r"^\s*(?:[\[\(\{\|][^\n\[\]\(\)\{\}\|:]{1,48}?[\]\)\}\|]?|"
         r"[^\n\[\]\(\)\{\}\|:]{1,48}?[\]\)\}\|])\s*"
         r"(?:says|dit|whispers|chuchote|yells|crie)\b\s*[:;.,]?\s*",
+        re.IGNORECASE,
+    ),
+    # v1.91: "[Name] zone: " and other channel words (tools/ocr_poc.py).
+    re.compile(
+        r"^\s*(?:[\[\(\{\|][^\n\[\]\(\)\{\}\|]{1,48}?[\]\)\}\|]?|"
+        r"[^\n\[\]\(\)\{\}\|]{1,48}?[\]\)\}\|])\s*"
+        r"(?:[z27sil]?[o0]n[ce]{1,2}|groupe?|party|guilde?\s*\d?|"
+        r"officer\s*\d?|officier\s*\d?)\s*[:;.,]\s*",
         re.IGNORECASE,
     ),
     re.compile(
@@ -948,7 +1074,8 @@ def looks_like_french(text) -> bool:
     for raw_word in words:
         word = raw_word.lower()
         has_accent = any(ch in _FRENCH_DIACRITICS for ch in raw_word)
-        in_fr = word in _FRENCH_DETECT_WORDS
+        # v1.91: French chat shorthand ("slt", "cc") counts as French too.
+        in_fr = word in _FRENCH_DETECT_WORDS or word in _FRENCH_SHORTHAND_WORDS
         if in_fr:
             fr_score += 2 + (1 if has_accent else 0)
         elif has_accent:
@@ -956,6 +1083,418 @@ def looks_like_french(text) -> bool:
         if word in _ENGLISH_DETECT_WORDS:
             en_score += 2
     return fr_score >= 2 and fr_score > en_score
+
+
+# --- Watch quality gate (v1.91) --------------------------------------------
+# Runs on a message body before looks_like_french decides, so OCR fragments
+# ("Le", "ù"), a stray accent in an English line and garbled adverts never
+# alert. Each rule that fails adds a short reason code for the debug log.
+WatchVerdict = namedtuple("WatchVerdict", "accepted quality_ok reasons measures")
+WatchCandidate = namedtuple("WatchCandidate", "label body decision reasons verdict",
+                            defaults=(None,))
+
+# Short messages that pass the length rules although they are one or two
+# letters long or hold no word of three letters.
+WATCH_SHORT_FRENCH_MESSAGES = frozenset({
+    "oui", "non", "ouais", "nan", "cc", "slt", "bjr", "bsr", "mrc", "dac",
+    "dacc", "merci", "salut", "coucou", "ça va", "ca va", "et toi", "et vous",
+    "on y va", "tu es là", "tu es la", "à+", "a+", "à plus", "a plus",
+    "moi aussi", "moi non plus",
+})
+WATCH_SHORT_CHAT_MESSAGES = WATCH_SHORT_FRENCH_MESSAGES | frozenset({
+    "ok", "oki", "okay", "kk", "gg", "ty", "wb",
+})
+# Short French function words: never French evidence on their own.
+_FRENCH_WEAK_WORDS = frozenset(
+    word for word in _FRENCH_DETECT_WORDS if len(word) <= 2
+) | frozenset({"les", "des", "une", "aux", "ces", "ses", "mes", "tes", "mon",
+               "ton", "son", "nos", "vos", "ca", "a", "on", "ou"})
+# French words that are English words too: real, but not French evidence.
+_FRENCH_AMBIGUOUS_WORDS = frozenset({
+    "plus", "excuse", "pardon", "accord", "arrive", "aide", "encore", "meme",
+    "part", "minute", "minutes", "six", "cent", "tour", "place", "simple",
+    "possible", "impossible", "bravo", "super", "cool", "courage", "chance",
+    "moment", "mode", "plan", "normal", "stuff", "build", "set", "mission",
+    "village", "temple", "route", "centre", "sure", "content", "grave", "long",
+    "fort", "sort", "arc", "point", "points", "dragon", "vampire",
+    "attention", "question", "important", "excellent", "coin", "sortie",
+    "entrée", "genre", "lance",
+})
+# More everyday French for the gate only (looks_like_french is unchanged):
+# words that are not also English words.
+_FRENCH_GATE_EXTRA_WORDS = frozenset({
+    "soi", "ceci", "cela", "celui", "celle", "ceux", "celles", "lequel",
+    "laquelle", "chaque", "plusieurs", "quelque", "quelques", "quelqu'un",
+    "quelqu'une", "aujourd'hui", "hier", "tard", "tôt", "tot", "vite",
+    "souvent", "parfois", "enfin", "ensuite", "puis", "ainsi", "ni", "sinon",
+    "puisque", "lorsque", "pendant", "depuis", "après", "apres", "avant",
+    "contre", "parmi", "selon", "malgré", "malgre", "derrière", "derriere",
+    "devant", "dehors", "dedans", "loin", "près", "pres", "partout",
+    "ailleurs", "voilà", "voila", "voici", "hein", "bof", "ouf", "oups",
+    "être", "etre", "avoir", "aller", "viens", "vient", "venez", "viennent",
+    "vu", "vue", "vus", "dire", "dis", "dit", "disent", "mettre", "mets",
+    "prendre", "prends", "prend", "prenez", "pris", "donner", "donne",
+    "donnes", "trouver", "trouve", "trouvé", "rester", "reste", "penser",
+    "pense", "aimer", "aime", "crois", "croit", "voir", "vois", "voit",
+    "voyez", "regarde", "regardez", "attendez", "fini", "finis", "tué",
+    "joue", "joues", "jouez", "aidez", "aidé", "étais", "était", "serai",
+    "sera", "serait", "seras", "avais", "avait", "aurai", "aurait", "allé",
+    "allée", "pouvons", "peuvent", "pourrais", "pourrait", "voulons",
+    "veulent", "voudrais", "voudrait", "devons", "devez", "doivent", "sait",
+    "savez", "connais", "connait", "connaît", "connaissez", "partez",
+    "cherches", "cherchons", "cherchez", "manque", "manques", "envie",
+    "faim", "peur", "raison", "chose", "choses", "truc", "trucs", "monde",
+    "gens", "ami", "amis", "amie", "amies", "copain", "copains", "pote",
+    "potes", "quêtes", "quetes", "monstre", "monstres", "cheval", "chevaux",
+    "monture", "montures", "arme", "armes", "armure", "armures", "objet",
+    "objets", "argent", "niveau", "niveaux", "compétence", "compétences",
+    "personnage", "perso", "persos", "carte", "ville", "région", "endroit",
+    "porte", "pont", "chemin", "marchand", "marchands", "banque", "maison",
+    "heure", "heures", "jours", "nuit", "matin", "semaine", "début",
+    "petit", "petits", "grande", "grands", "nouveau", "nouvelle",
+    "nouveaux", "vieux", "vieille", "belle", "joli", "jolie", "difficile",
+    "dur", "dure", "forte", "gros", "grosse", "première", "dernier",
+    "dernière", "seul", "seule", "prochain", "prochaine", "contente",
+    "heureux", "heureuse", "sympa", "nul", "nulle", "drôle", "drole",
+    "pareil", "francophone", "francophones", "française", "francaise",
+    "anglaise", "équipe", "equipe", "recette", "recettes", "coffre",
+    "coffres", "trésor", "tresor", "butin", "artisanat", "épreuve", "ancre",
+    "ancres", "vétéran", "tombeau", "défi",
+    # Numbers, time and everyday chat.
+    "deux", "trois", "quatre", "cinq", "sept", "huit", "neuf", "dix", "onze",
+    "douze", "quinze", "vingt", "trente", "mille", "seconde", "secondes",
+    "mois", "ans", "année", "annee", "soirée", "soiree", "journée",
+    "journee", "longtemps", "bienvenue", "bienvenu", "félicitations",
+    "felicitations", "bisous", "bises", "rigole", "blague", "bref", "rapide",
+    "zut", "merde", "chacun", "chacune", "certains", "certaines", "assez",
+    "presque", "seulement", "surtout", "pourtant", "cependant", "comment",
+    "juste", "sûr", "sûre", "parfait", "parfaite",
+    # Common verb forms.
+    "retrouve", "retrouver", "retrouvons", "retrouvez", "rejoins", "rejoint",
+    "rejoindre", "attaque", "attaquer", "attaquons", "reviens", "revient",
+    "revenir", "sors", "sortir", "entrer", "monte", "monter", "tombe",
+    "tomber", "cours", "courir", "ouvre", "ouvrir", "laisse", "laisser",
+    "perds", "perdu", "perdre", "gagne", "gagner", "gagné", "achète",
+    "acheter", "vends", "vendre", "payer", "demande", "demander", "réponds",
+    "répondre", "appelle", "écris", "écrire", "comprend", "compris",
+    "oublie", "oublié", "essaie", "essaye", "essayer", "utilise", "utiliser",
+    "suivre", "dors", "dormir", "mange", "manger", "partie", "arriver",
+    "arrivé", "arrivée", "pensé", "faudrait", "fallait", "vaut", "mieux",
+    "écoute", "ecoute", "tiens", "tenez", "arrête", "arrete", "excusez",
+    "plaît", "plait", "amusez", "mort", "morts", "fatigué", "occupé",
+    "occupe", "libre", "disponible", "terminé", "termine", "plein", "pleine",
+    "vide", "jeune", "faible", "mauvais", "mauvaise", "meilleur",
+    "meilleure", "pire", "triste", "malade", "suivant", "deuxième",
+    "deuxieme", "troisième", "marche", "marcher", "marché", "refait",
+    "refaire", "refais", "lancer", "lancé", "commencer", "commençons",
+    "prépare", "préparer", "inviter", "invité", "suivez", "regroupe",
+    "regrouper", "regroupez", "tuez", "tuons", "jouons", "attendons",
+    "partons",
+    # Game words in French.
+    "donjons", "soigneur", "soins", "dégâts", "degats", "familier",
+    "compagnon", "compagnons", "sanctuaire", "oratoire", "géant", "géants",
+    "ombre", "ombres", "épée", "epee", "bouclier", "bâton", "baton", "hache",
+    "dague", "casque", "bottes", "gants", "bague", "collier", "anneau",
+    "cuir", "tissu", "lourd", "lourde", "léger", "légère", "récompense",
+    "recompense", "inventaire", "sac", "sacs", "prix", "gratuit", "gratuite",
+    "vente", "achat", "échange", "echange", "pièce", "pièces", "château",
+    "chateau", "forêt", "foret", "montagne", "grotte", "île", "nord", "sud",
+    "ouest", "gauche", "droite", "haut", "côté", "cote", "milieu",
+    "portail", "crypte", "ruines", "sorcier", "guerrier",
+    "voleur", "chevalier", "templier", "gardien", "nécromancien",
+})
+# Real words that are neither French nor English evidence: ESO chat.
+_ESO_CHAT_WORDS = frozenset({
+    "dolmen", "dolmens", "wb", "inv", "lf", "lfg", "lfm", "gg", "ty", "np",
+    "afk", "brb", "lol", "xd", "kk", "ok", "oki", "okay", "boss", "geyser",
+    "geysers", "anchor", "anchors", "delve", "delves", "trial", "trials",
+    "dungeon", "dungeons", "vet", "dlc", "dps", "heal", "healer", "tank",
+    "cp", "pvp", "pve", "cyro", "tp", "rez", "res", "crown", "crowns",
+    "wayshrine", "wayshrines", "skyshard", "skyshards", "eso", "vma",
+    "mats", "zone",
+})
+# Everyday English, so an English line reads as real words (not French).
+_ENGLISH_GATE_EXTRA_WORDS = frozenset({
+    "a", "i", "an", "in", "on", "at", "to", "of", "is", "it", "be", "do",
+    "go", "so", "or", "if", "up", "us", "no", "me", "as", "by", "am", "one",
+    "two", "three", "new", "free", "guild", "guilds", "trading", "trade",
+    "trader", "fees", "fee", "weekly", "via", "top", "sale", "sales",
+    "apply", "discord", "pay", "people", "player", "players", "come",
+    "lets", "out", "off", "then", "than", "like", "love", "well", "way",
+    "said", "says", "time", "day", "days", "week", "first", "last", "next",
+    "game", "play", "playing", "chat", "tab", "group", "party", "raid",
+    "port", "map", "buy", "sell", "price", "join", "members", "member",
+    "event", "events", "raffle", "raffles", "quota", "quotas", "tax",
+    "leaderboard", "recruiting",
+})
+# Guild-advert vocabulary, English and French.
+_WATCH_ADVERT_WORDS = frozenset({
+    "guild", "guilds", "guilde", "guildes", "trader", "traders", "trading",
+    "recruit", "recruiting", "recrute", "recrutement", "recrutons",
+    "discord", "raffle", "raffles", "tombola", "tombolas", "fees", "frais",
+    "cotisation", "dues", "quota", "quotas", "weekly", "hebdomadaire",
+    "leaderboard", "apply", "postulez", "rejoignez", "members", "membres",
+})
+_GATE_TOKEN_RE = re.compile(r"[^\W\d_]+(?:['’][^\W\d_]+)*")
+_GATE_ELISION_RE = re.compile(
+    r"(?<![^\W\d_])(?:j|c|d|l|n|m|s|t|qu|jusqu|lorsqu|puisqu|quelqu)['’]"
+    r"(?=[^\W\d_])", re.IGNORECASE)
+_GATE_ELISION_PREFIXES = frozenset({
+    "j", "c", "d", "l", "n", "m", "s", "t", "qu", "jusqu", "lorsqu",
+    "puisqu", "quelqu",
+})
+# Digits fused into letters, as OCR makes of other scripts ("3HAMHE",
+# "B5POC"); ordinals ("2ème") and times ("20h30") are fine.
+_GATE_FUSED_DIGITS_RE = re.compile(r"\d[^\W\d_]{3,}|[^\W\d_]\d+[^\W\d_]")
+_GATE_ORDINAL_RE = re.compile(
+    r"\d+(?:er|re|ère|ere|e|è|ème|eme|ième|ieme|nde?|st|nd|rd|th)s?", re.IGNORECASE)
+_GATE_TIMESTAMP_RE = re.compile(
+    r"[\[(]?\d{1,2}[:h.]\d{2}(?:[:.]\d{2})?\s*(?:[ap]\.?m\.?)?[\])]?", re.IGNORECASE)
+_GATE_TAB_NUMBERS_RE = re.compile(r"\d{1,3}(?: \d{1,3})*")
+_GATE_LINK_RE = re.compile(r"\[[^\[\]\n]{1,80}\]")
+_GATE_PUNCTUATION = frozenset(".,;:!?'’\"«»()[]-–—…+/*~^@#&%<>=_")
+_GATE_TOKEN_EDGES = "".join(sorted(_GATE_PUNCTUATION))
+_GATE_CHROME = frozenset({
+    "chat", "new tab", "chat new tab", "nouvel onglet", "chat nouvel onglet",
+    "general", "général", "combat", "notifications",
+})
+
+
+def _is_latin_letter(ch: str) -> bool:
+    return unicodedata.name(ch, "").startswith("LATIN")
+
+
+def _gate_noise_char(ch: str) -> bool:
+    """Digits, symbols outside everyday punctuation and non-Latin letters."""
+    if ch.isdigit():
+        return True
+    if ch.isalpha():
+        return not _is_latin_letter(ch)
+    return ch not in _GATE_PUNCTUATION
+
+
+def _gate_token_noisy(raw: str) -> bool:
+    """A word with digits fused into its letters or erratic case changes."""
+    core = raw.strip(_GATE_TOKEN_EDGES)
+    if _GATE_FUSED_DIGITS_RE.search(core) and not _GATE_ORDINAL_RE.fullmatch(core):
+        return True
+    letters = [ch for ch in core if ch.isalpha()]
+    flips = sum(1 for a, b in zip(letters, letters[1:]) if a.islower() and b.isupper())
+    return flips >= WATCH_GATE_ERRATIC_CASE_FLIPS
+
+
+def _gate_word_base(word: str) -> tuple:
+    """(word without an elided prefix, True when it had one)."""
+    prefix, sep, rest = word.partition("'")
+    if sep and rest and prefix in _GATE_ELISION_PREFIXES:
+        return rest, True
+    return word, False
+
+
+def _gate_french_kind(word: str) -> str:
+    """'weak', 'ambiguous', 'strong' or '' for a casefolded word."""
+    if word in _FRENCH_WEAK_WORDS:
+        return "weak"
+    if word in _FRENCH_AMBIGUOUS_WORDS:
+        return "ambiguous"
+    if (word in _FRENCH_DETECT_WORDS or word in _FRENCH_GATE_EXTRA_WORDS
+            or word in _FRENCH_SHORTHAND_WORDS):
+        return "strong"
+    return ""
+
+
+def _gate_is_real(word: str) -> bool:
+    """A known French, English or ESO chat word (casefolded)."""
+    if (_gate_french_kind(word) or word in _ENGLISH_DETECT_WORDS
+            or word in _ENGLISH_GATE_EXTRA_WORDS or word in _ESO_CHAT_WORDS):
+        return True
+    base, elided = _gate_word_base(word)
+    return elided and (bool(_gate_french_kind(base)) or len(base) >= 3)
+
+
+def assess_watch_message(body, word_confs=None) -> WatchVerdict:
+    """Judge one Watch message body: garbled OCR first, then French (v1.91).
+
+    *body* is the message without its sender and channel label, and
+    *word_confs* are Tesseract's confidences for its words when known.
+    Returns WatchVerdict(accepted, quality_ok, reasons, measures): reasons
+    are short codes for the debug log, measures the figures behind them.
+    Never raises and never logs.
+    """
+    text = body.strip() if isinstance(body, str) else ""
+    reasons = []
+    folded = [token.replace("’", "'").casefold() for token in _GATE_TOKEN_RE.findall(text)]
+    raw_tokens = [token for token in text.split() if any(ch.isalnum() for ch in token)]
+    letters = sum(1 for ch in text if ch.isalpha())
+    phrase = " ".join(re.sub(r"[^\w\s'+]", " ", text.replace("’", "'").casefold()).split())
+    # 1. Length: the six false alerts were one or two characters long.
+    if phrase not in WATCH_SHORT_CHAT_MESSAGES:
+        if letters < WATCH_GATE_MIN_LETTERS:
+            reasons.append("too-short")
+        elif len(folded) <= 2 and not any(
+                sum(ch.isalpha() for ch in word) >= WATCH_GATE_MIN_LONG_WORD
+                for word in folded):
+            reasons.append("no-long-word")
+    # 2. Chat-window chrome, timestamps, link text and guild adverts.
+    plain = " ".join(re.sub(r"[^\w\s]", " ", text.casefold()).split())
+    if _GATE_TIMESTAMP_RE.fullmatch(text):
+        reasons.append("timestamp")
+    elif plain in _GATE_CHROME or _GATE_TAB_NUMBERS_RE.fullmatch(plain):
+        reasons.append("chrome")
+    link_chars = sum(len(match.group(0)) for match in _GATE_LINK_RE.finditer(text))
+    if text and link_chars / len(text) >= WATCH_GATE_MAX_LINK_SHARE:
+        reasons.append("link-text")
+    if len({word for word in folded if word in _WATCH_ADVERT_WORDS}) >= WATCH_GATE_ADVERT_KEYWORDS:
+        reasons.append("advert")
+    # 3. Symbols, digits and other scripts; garbled words.
+    chars = [ch for ch in text if not ch.isspace()]
+    symbol_ratio = (sum(1 for ch in chars if _gate_noise_char(ch)) / len(chars)
+                    if chars else 0.0)
+    if symbol_ratio > WATCH_GATE_MAX_SYMBOL_RATIO:
+        reasons.append("symbols")
+    if any(any(_is_latin_letter(ch) for ch in token if ch.isalpha())
+           and any(ch.isalpha() and not _is_latin_letter(ch) for ch in token)
+           for token in raw_tokens):
+        reasons.append("mixed-script")
+    noisy = sum(1 for token in raw_tokens if _gate_token_noisy(token))
+    noisy_share = noisy / len(raw_tokens) if raw_tokens else 0.0
+    if noisy and noisy_share >= WATCH_GATE_MAX_NOISY_SHARE:
+        reasons.append("garbled-words")
+    # 4. Real words: OCR gibberish is mostly words no list knows.
+    real_ratio = (sum(1 for word in folded if _gate_is_real(word)) / len(folded)
+                  if folded else 0.0)
+    if (len(folded) >= WATCH_GATE_REAL_RATIO_MIN_WORDS
+            and real_ratio < WATCH_GATE_MIN_REAL_RATIO):
+        reasons.append("few-real-words")
+    # 5. Tesseract's own word confidences, from the same OCR pass.
+    confs = [float(c) for c in (word_confs or ())
+             if isinstance(c, (int, float)) and not isinstance(c, bool) and c >= 0]
+    low_share = (sum(1 for c in confs if c < WATCH_GATE_MIN_WORD_CONF) / len(confs)
+                 if confs else 0.0)
+    if confs and low_share > WATCH_GATE_MAX_LOW_CONF_SHARE:
+        reasons.append("low-confidence")
+    quality_ok = not reasons
+    # 6. French evidence: function words alone, or one stray accent, are not.
+    strong, weak = set(), set()
+    accent = False
+    french_words = neutral = 0
+    for word in folded:
+        base, elided = _gate_word_base(word)
+        kind = _gate_french_kind(base)
+        if kind == "strong":
+            strong.add(base)
+        elif kind == "weak":
+            weak.add(base)
+        if kind or elided:
+            french_words += 1
+        elif word in _ESO_CHAT_WORDS:
+            neutral += 1
+        if (sum(ch.isalpha() for ch in word) >= 3
+                and any(ch in _FRENCH_DIACRITICS for ch in word)):
+            accent = True
+    elisions = len(_GATE_ELISION_RE.findall(text))
+    signals = len(strong) + elisions
+    counted = len(folded) - neutral
+    french_ratio = french_words / counted if counted else 0.0
+    short_french = phrase in WATCH_SHORT_FRENCH_MESSAGES
+    if not (short_french or signals >= 2 or (
+            signals == 1 and french_ratio >= WATCH_GATE_SINGLE_SIGNAL_FRENCH_RATIO)):
+        if signals:
+            reasons.append("thin-french")
+        elif weak:
+            reasons.append("function-words-only")
+        elif accent:
+            reasons.append("stray-accent-only")
+        else:
+            reasons.append("no-french-words")
+    # 7. Then the v1.86 check: French must outweigh English.
+    if not short_french and not looks_like_french(text):
+        reasons.append("not-french")
+    measures = {
+        "letters": letters,
+        "words": len(folded),
+        "real": round(real_ratio, 2),
+        "symbols": round(symbol_ratio, 2),
+        "noisy": round(noisy_share, 2),
+        "french": "s{0}/w{1}/e{2}/a{3}".format(
+            len(strong), len(weak), elisions, int(accent)),
+        "conf": round(sum(confs) / len(confs), 1) if confs else None,
+        "low_conf": round(low_share, 2),
+    }
+    return WatchVerdict(not reasons, quality_ok, tuple(reasons), measures)
+
+
+def reading_has_french_message(text, line_confs=None) -> bool:
+    """True when one message of an OCR reading is clean French text (v1.91).
+
+    For the quiet capture path, which you start yourself: a message must
+    pass the gate's quality rules (no fragment, garbled or low-confidence
+    OCR) and looks_like_french. Watch's stricter French-evidence rule is
+    not applied here, so a hand-made capture is judged as in v1.90 unless
+    all it holds is OCR noise.
+    """
+    for _label, body, confs in _chat_message_records(text, line_confs):
+        if assess_watch_message(body, confs).quality_ok and looks_like_french(body):
+            return True
+    return False
+
+
+def watch_debug_log_path() -> str:
+    """The opt-in Watch debug log, beside the configuration file (v1.91)."""
+    return os.path.join(config_dir(), WATCH_DEBUG_LOG_FILENAME)
+
+
+def _clip_log_text(text) -> str:
+    text = " ".join(str(text or "").split())
+    if len(text) > WATCH_DEBUG_LOG_TEXT_CHARS:
+        text = text[:WATCH_DEBUG_LOG_TEXT_CHARS - 1] + "…"
+    return json.dumps(text, ensure_ascii=False)
+
+
+def format_watch_debug_line(candidate, now=None) -> str:
+    """One log line for a WatchCandidate: time, decision, reasons, measures,
+    sender label and message (quoted, one line)."""
+    stamp = (now or datetime.now()).strftime("%Y-%m-%d %H:%M:%S")
+    reasons = ",".join(candidate.reasons) or "-"
+    verdict = candidate.verdict
+    if verdict is not None:
+        m = verdict.measures
+        measures = ("letters={0} words={1} real={2:.2f} symbols={3:.2f} "
+                    "noisy={4:.2f} fr={5} conf={6} lowconf={7:.2f}").format(
+            m["letters"], m["words"], m["real"], m["symbols"], m["noisy"],
+            m["french"], "-" if m["conf"] is None else "{0:.0f}".format(m["conf"]),
+            m["low_conf"])
+    else:
+        measures = "-"
+    return "{0} {1:<6} {2} {3} label={4} text={5}".format(
+        stamp, candidate.decision, reasons, measures,
+        _clip_log_text(candidate.label), _clip_log_text(candidate.body))
+
+
+def append_watch_debug_log(lines, path=None,
+                           max_bytes=WATCH_DEBUG_LOG_MAX_BYTES) -> bool:
+    """Append *lines* to the local Watch debug log; False if it failed (v1.91).
+
+    A new file starts with the privacy header. Past *max_bytes* the file
+    becomes a single ".1" copy (replacing the last one) and a new file
+    starts, so the log stays small. Never raises; nothing is ever sent.
+    """
+    path = path or watch_debug_log_path()
+    text = "".join(" ".join(str(line).split()) + "\n" for line in lines if line)
+    if not text:
+        return True
+    try:
+        if (os.path.exists(path)
+                and os.path.getsize(path) + len(text.encode("utf-8")) > max_bytes):
+            os.replace(path, path + ".1")
+        new_file = not os.path.exists(path)
+        with open(path, "a", encoding="utf-8", newline="\n") as handle:
+            if new_file:
+                handle.write(WATCH_DEBUG_LOG_HEADER)
+            handle.write(text)
+        return True
+    except OSError:
+        return False
 
 
 def capture_cleanup_summary(source, used, cleanup_state, dropped_lines=0) -> str:
@@ -2161,6 +2700,10 @@ DEFAULT_CONFIG = {
     # Quick compose and Phrasebook (v1.90). The hotkey is blank (off).
     "quick_compose_hotkey_chord": "",
     "phrasebook_save_book": DEFAULT_PHRASEBOOK_SAVE_BOOK,
+    # Coloured chat channels and the Watch debug log (v1.91). The default
+    # channels are both white text, so the colour key is unchanged.
+    "capture_chat_channels": list(DEFAULT_CHAT_CHANNELS),
+    "capture_watch_debug_log": False,
 }
 
 
@@ -2510,6 +3053,11 @@ def load_config():
         config.get("capture_watch_chime"), DEFAULT_CONFIG["capture_watch_chime"])
     config["capture_watch_hotkey_chord"] = coerce_watch_hotkey_chord(
         config.get("capture_watch_hotkey_chord"))
+    config["capture_chat_channels"] = coerce_chat_channels(
+        config.get("capture_chat_channels"))
+    config["capture_watch_debug_log"] = _coerce_bool(
+        config.get("capture_watch_debug_log"),
+        DEFAULT_CONFIG["capture_watch_debug_log"])
     config["quick_compose_hotkey_chord"] = coerce_quick_compose_chord(
         config.get("quick_compose_hotkey_chord"))
     if quick_compose_chord_conflict(
@@ -5420,6 +5968,12 @@ CHAT_SHORTHAND_GLOSSES = {
     "pb": ("problème", "problem"),
     "biz": ("bises", "kisses, bye"),
 }
+# French evidence for looks_like_french and Watch's gate (v1.91), used by
+# functions defined earlier. Terms that also mean something in English game
+# chat ("mp", "nn", "pb", "dj", "grp", "biz") are left out.
+_FRENCH_SHORTHAND_WORDS = frozenset(
+    term for term in CHAT_SHORTHAND_GLOSSES
+    if term.isalpha() and term not in {"mp", "nn", "pb", "dj", "grp", "biz"})
 _SHORTHAND_TOKEN_RE = re.compile(r"[^\W\d_]+\+?")
 _SHORTHAND_ELONGATED_RE = re.compile(r"([^\W\d_])\1+$")
 
@@ -7960,6 +8514,30 @@ if GUI_AVAILABLE:
                 text_color="gray60", wraplength=460, justify="left", anchor="w",
             ).grid(row=row, column=0, sticky="w", padx=16, pady=(0, 4))
             row += 1
+            # v1.91: chat colours the capture key reads. White channels are
+            # always read; a coloured one adds a narrow, measured hue window.
+            channel_row = ctk.CTkFrame(body, fg_color="transparent")
+            channel_row.grid(row=row, column=0, sticky="w", **pad)
+            ctk.CTkLabel(channel_row, text="Chat colours read").grid(
+                row=0, column=0, sticky="w", padx=(0, 8))
+            chosen_channels = coerce_chat_channels(
+                self._config.get("capture_chat_channels"))
+            self.chat_channel_vars = {}
+            for column, (name, label, _window) in enumerate(CHAT_CHANNELS, start=1):
+                var = ctk.BooleanVar(value=name in chosen_channels)
+                self.chat_channel_vars[name] = var
+                box = ctk.CTkCheckBox(channel_row, text=label, variable=var)
+                box.grid(row=0, column=column, sticky="w", padx=(0, 4))
+                if chat_channel_always_on(name):
+                    box.configure(state="disabled")
+            row += 1
+            ctk.CTkLabel(
+                body,
+                text="Say and zone text is white, so it is always read. Gold "
+                     "links adds gold link text; similar scenery can leak in.",
+                text_color="gray60", wraplength=460, justify="left", anchor="w",
+            ).grid(row=row, column=0, sticky="w", padx=16, pady=(0, 4))
+            row += 1
             self.capture_debug_var = ctk.BooleanVar(
                 value=bool(self._config.get("capture_debug_save"))
             )
@@ -7967,6 +8545,15 @@ if GUI_AVAILABLE:
                 body,
                 text="Debug: keep each capture image in notes\\ocr_samples\\captures",
                 variable=self.capture_debug_var,
+            ).grid(row=row, column=0, sticky="w", **pad)
+            row += 1
+            # v1.91: an opt-in local log of each Watch decision.
+            self.watch_debug_log_var = ctk.BooleanVar(
+                value=self._config.get("capture_watch_debug_log") is True)
+            ctk.CTkCheckBox(
+                body,
+                text="Debug: log Watch decisions (local file; holds chat text)",
+                variable=self.watch_debug_log_var,
             ).grid(row=row, column=0, sticky="w", **pad)
             row += 1
 
@@ -8182,6 +8769,10 @@ if GUI_AVAILABLE:
             self._config["thread_memory_idle_minutes"] = (
                 coerce_thread_idle_minutes(self.thread_idle_var.get()))
             self._config["capture_debug_save"] = bool(self.capture_debug_var.get())
+            self._config["capture_chat_channels"] = coerce_chat_channels(
+                [name for name, var in self.chat_channel_vars.items() if var.get()])
+            self._config["capture_watch_debug_log"] = bool(
+                self.watch_debug_log_var.get())
             try:
                 set_launch_at_sign_in(want_launch)
             except ConfigError as exc:
@@ -13556,11 +14147,13 @@ if GUI_AVAILABLE:
             )
             still = self._capture_still
             self._capture_still = None
+            hue_windows = chat_hue_windows(self.config_data.get("capture_chat_channels"))
 
             def worker():
                 try:
                     payload = ("ok", _plume_ocr.capture_and_read(
-                        bbox, path, debug_dir=debug_dir, frozen=still))
+                        bbox, path, debug_dir=debug_dir, frozen=still,
+                        hue_windows=hue_windows))
                 except _plume_ocr.CaptureError as exc:
                     payload = ("error", str(exc))
                 except Exception as exc:  # pragma: no cover - defensive
@@ -13610,7 +14203,10 @@ if GUI_AVAILABLE:
                     QUICK_REPLY_NO_FRENCH_HEADER,
                     body_text=CAPTURE_NO_TEXT_MESSAGE)
                 return
-            if not looks_like_french(text):
+            # v1.91: one message must also pass Watch's garbled-OCR gate, so
+            # a capture of fragments ("Le", "ù") spends no Claude call.
+            if not looks_like_french(text) or not reading_has_french_message(
+                    reading.text, getattr(reading, "line_confs", ())):
                 self._capture_end(quiet=True)
                 self._show_quick_reply_banner(
                     QUICK_REPLY_NO_FRENCH_HEADER,
@@ -13822,11 +14418,12 @@ if GUI_AVAILABLE:
                 self._watch_busy = False
                 self._schedule_watch_tick(wid)
                 return
+            hue_windows = chat_hue_windows(self.config_data.get("capture_chat_channels"))
 
             def baseline_worker():
                 try:
                     sig, reading = _plume_ocr.capture_and_read_if_changed(
-                        area, path, previous_sig=None
+                        area, path, previous_sig=None, hue_windows=hue_windows
                     )
                     payload = ("ok", sig, reading)
                 except Exception:  # pragma: no cover - defensive
@@ -13899,11 +14496,13 @@ if GUI_AVAILABLE:
                 _plume_ocr.debug_captures_dir(config_dir())
                 if self.config_data.get("capture_debug_save") else None
             )
+            hue_windows = chat_hue_windows(self.config_data.get("capture_chat_channels"))
 
             def worker():
                 try:
                     sig, reading = _plume_ocr.capture_and_read_if_changed(
-                        area, path, previous_sig=prev_sig, debug_dir=debug_dir
+                        area, path, previous_sig=prev_sig, debug_dir=debug_dir,
+                        hue_windows=hue_windows
                     )
                     payload = ("ok", sig, reading)
                 except _plume_ocr.CaptureError as exc:
@@ -13930,6 +14529,8 @@ if GUI_AVAILABLE:
                 self._watch_busy = False
                 self._schedule_watch_tick(wid)
                 return
+            judged = []  # v1.91: Watch decisions for the opt-in debug log
+            log_on = bool(self.config_data.get("capture_watch_debug_log"))
             chosen, updated_seen = select_new_watch_message(
                 reading.text,
                 self._watch_seen,
@@ -13937,8 +14538,14 @@ if GUI_AVAILABLE:
                     "capture_watch_ignore_sender", ""
                 ),
                 last_copied_reply=self._watch_last_copied_reply,
+                line_confs=getattr(reading, "line_confs", ()),
+                on_verdict=judged.append if log_on else None,
             )
             self._watch_seen = updated_seen
+            if judged:
+                append_watch_debug_log(
+                    [format_watch_debug_line(item) for item in judged],
+                    watch_debug_log_path())
             if not chosen:
                 self._watch_busy = False
                 self._schedule_watch_tick(wid)

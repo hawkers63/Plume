@@ -58,5 +58,7 @@
   "thread_memory": true,
   "thread_memory_idle_minutes": 10,
   "quick_compose_hotkey_chord": "",
-  "phrasebook_save_book": "ESO chat"
+  "phrasebook_save_book": "ESO chat",
+  "capture_chat_channels": ["say", "zone"],
+  "capture_watch_debug_log": false
 }

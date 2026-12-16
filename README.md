@@ -472,6 +472,16 @@ source.
   "Watch: 4 replies this session". Optional extras, all off by default: a soft
   chime on a new message, and a global hotkey to toggle Watch (blank until you
   pick a `Ctrl+Shift+` letter; never P, R, T, Z or the Capture chord O).
+  **Zone chat and garbled OCR (v1.91):** zone lines such as `[Name] zone: ...`
+  are read as labelled messages (misreads like `once:` or a `|` bracket
+  included), so ignoring your own name works there too. Before alerting,
+  Watch drops OCR fragments and garbled lines (too short, symbols, mixed
+  scripts, low Tesseract confidence, chat-window text, adverts) and needs
+  real French evidence, not a lone "le" or a stray accent. **Chat colours
+  read** in Settings: say and zone text is white and always read; **Gold
+  links** optionally adds gold link text. **Debug: log Watch decisions**
+  (off by default) keeps a local `plume_watch_debug.log` beside the config
+  file; it can contain chat text, so do not share it.
 - **Quick-reply banner (v1.88):** hover to pause the countdown (it resumes
   about 2 seconds after the pointer leaves); it never takes focus. **Banner
   corner** in Settings: Bottom-right (default), Top-right, Top-centre or
