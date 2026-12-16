@@ -1,4 +1,5 @@
 # Copyright (c) 2026 Mark Hawksworth. All rights reserved.
+# Not to be copied or altered without express permission. See LICENSE.
 """v1.88: banner polish (hover pause, corner), Watch safety fuse, chime, hotkey.
 
 Headless: no Tk window, screen, network or Tesseract. Invented names only.
