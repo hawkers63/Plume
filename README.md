@@ -470,8 +470,21 @@ source.
   longer. A Settings option runs this automatically after every capture
   (off by default).
 
-**Optional hotkey.** Settings can turn on a system-wide chord, off by
-default, **Ctrl+Shift+O** unless you choose another Ctrl+Shift letter.
+**Optional hotkey & quiet auto-reply.** Settings can turn on a system-wide
+chord, off by default, **Ctrl+Shift+O** unless you choose another Ctrl+Shift
+letter. Two further opt-in Settings switches make in-game replies hands-free:
+
+- **Capture hotkey reuses the remembered area straight away:** pressing the
+  chord grabs the remembered chat box immediately (falling back to the
+  selection overlay only when no area is saved yet).
+- **Quiet auto-reply:** keeps Plume in the background (without stealing focus
+  from ESO in Windowed Fullscreen or Windowed mode), checks locally whether
+  the captured text looks like French, asks Claude for a concise English
+  meaning plus one ready-to-send French reply using your **Default reply
+  tone** and optional **General reply style**, copies the French reply to the
+  clipboard, and shows a non-focus-stealing on-screen banner for 10 seconds
+  (configurable 3–30 s) with a **10 replies** button if you want alternatives.
+  Non-French lines show a brief notice and leave your clipboard untouched.
 
 **Clean-up pass.** After reading, Plume can ask **Claude** to fix obvious OCR
 misreads (a wrong letter or accent, a broken apostrophe, a stray symbol). It

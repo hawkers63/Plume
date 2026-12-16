@@ -43,5 +43,9 @@
   "capture_debug_save": false,
   "capture_last_area": [],
   "capture_auto_replies": false,
-  "reply_tone": "Friendly"
+  "reply_tone": "Friendly",
+  "capture_hotkey_same_area": false,
+  "capture_quiet_reply": false,
+  "reply_instruction": "",
+  "capture_banner_seconds": 10
 }

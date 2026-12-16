@@ -12,6 +12,13 @@ This file was started on 22 November 2026 from the git commit subjects on
 
 ## [Unreleased]
 
+## [1.86] - 2026-12-16
+
+- **Direct same-area capture hotkey (opt-in):** a new Settings switch lets the system-wide capture chord (`Ctrl+Shift+O` by default) reuse the remembered chat area straight away instead of opening the drag overlay (falling back to the overlay only when no area is saved yet).
+- **Quiet auto-reply & 10-second in-game banner (opt-in):** when paired with the same-area hotkey, Plume grabs only the remembered rectangle without stealing focus, runs a local standard-library French check (`looks_like_french`) before making any API call, asks Claude in one fast call for the English meaning plus one ready-to-send French reply (within ESO's 350-character limit), copies the French reply to the clipboard, and shows a borderless topmost `QuickReplyBanner` (`WS_EX_NOACTIVATE` on Windows) for 10 seconds (configurable 3–30 s) with a **10 replies** button for alternatives. Non-French chat leaves the clipboard untouched and makes no API call; the Claude privacy notice is still strictly required.
+- **General reply style & default tone in Settings:** Settings now exposes **Default reply tone**, **Banner (s)**, and an optional **General reply style** instruction (up to 240 characters) applied to both single quiet replies and the 10-reply picker.
+- New config keys: `capture_hotkey_same_area` (off), `capture_quiet_reply` (off), `reply_instruction` (`""`), and `capture_banner_seconds` (`10`). `APP_VERSION` 1.86. Tests: `tests/test_v186_quick_reply_banner.py`.
+
 ## [1.85] - 2026-12-15
 
 - **Suggest replies now offers ten** replies (was five), asked for as clearly different in length, intent and register within the chosen tone. The window lists them in its scrolling body, numbered, each with the French, its English meaning, the character count, Copy and Edit; the Settings label now says "ten". The separate five-alternatives translation and Copy five are unchanged.

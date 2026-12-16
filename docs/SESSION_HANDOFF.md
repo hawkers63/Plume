@@ -10,6 +10,18 @@ and Codex CLI. Update it at the end of every session.
 
 ---
 
+## 2026-12-16 (Europe/London) — Antigravity (Gemini), v1.86
+
+- **Brief:** Stage 1 hands-free ESO chat capture & quiet auto-reply (approved implementation plan in conversation; no prior written brief in this file).
+- **Done:** (1) Four opt-in config keys (`capture_hotkey_same_area`, `capture_quiet_reply`, `reply_instruction`, `capture_banner_seconds`) with coercion (`coerce_reply_instruction`, `coerce_capture_banner_seconds`), `plume_config.example.json` parity, and Settings controls (including `Default reply tone`, `Banner (s)`, and optional `General reply style`). (2) Pure standard-library `looks_like_french()` heuristic (strips ESO sender labels first, balances French diacritics/elisions/words against English stopwords so English chat/noise never calls Claude or touches the clipboard). (3) Fast single-call Claude auto-reply (`build_quick_reply_prompt`, `build_quick_reply_envelope`, `parse_quick_reply_result`, `suggest_quick_reply`) returning `incoming_english` + one 350-char-bounded `reply_french` + `reply_english`; custom `reply_instruction` also wired into `build_reply_prompt` for the 10-reply picker. (4) Quiet capture dispatch (`_handle_capture_hotkey`, `_capture_hide_window_quiet`, `_capture_delivered_quiet`, `_capture_quiet_reply_delivered`) that grabs only the remembered rectangle directly without stealing focus, respects `privacy_ack`, copies French only to the clipboard, and displays a borderless topmost `QuickReplyBanner` (`WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST` on Windows) in the bottom-right corner for 10 s (configurable 3–30 s) with a **10 replies** button. `APP_VERSION` 1.86.
+- **Tests:** 1110 to 1136, all OK (`python -m unittest discover -s tests -v`; new `tests/test_v186_quick_reply_banner.py`, 26 tests; `test_app_version` updated). No network, screen or Tesseract in unit tests.
+- **Checked live (local Tk on Windows 11, temp config):** `QuickReplyBanner` in Dark, Light and Notice modes — `GetForegroundWindow()` unchanged before/after showing, `WS_EX_NOACTIVATE`, `WS_EX_TOPMOST`, `WS_EX_TOOLWINDOW` and `IsWindowVisible` all verified True, bottom-right placement `430x258+1470+758`, clean `dismiss()`. `SettingsDialog` opened and saved all new v1.86 fields while preserving `capture_last_area`.
+- **Not checked:** live ESO Windowed Fullscreen session, live Claude single-reply quality/latency, frozen `Plume.exe` rebuild, Stage 2 periodic 10-second background watcher (deferred to v1.87).
+- **Files:** plume.py, plume_config.example.json, tests/test_v186_quick_reply_banner.py (new), tests/test_translator_logic.py, README.md, CHANGELOG.md, docs/SESSION_HANDOFF.md. Local only: docs/SESSION_HANDOFF_ARCHIVE.md (v1.81 entry moved there). Committed on `main`; not pushed or tagged.
+- **Next:** Mark to test quiet same-area capture + banner in live ESO, approve push, and decide when to proceed with Stage 2 (v1.87 10-second Watch mode).
+
+---
+
 ## 2026-12-15 (Europe/London) — Claude Code (claude-sonnet-5-5), v1.85
 
 - **Brief:** Ten replies, quick pick and copy (Eve, pasted into the session; no written brief was in this file).
@@ -58,13 +70,3 @@ and Codex CLI. Update it at the end of every session.
 - **Open:** the 20-message trial (whispers, coloured channels, effects, numbers, negation). The colour key keeps only white or pale text, so coloured channels need `CHAT_HUE_WINDOWS`. My scoring choices for Mark to confirm: one small edit = one run of adjacent edits up to 3 characters; accent errors (counted in passing readings) rank before CER; the fallback must differ by more than a margin or upscale. Earlier open items unchanged (`changes_made` bool, Ctrl+Shift+T effect, second-launch raise).
 - **Files:** tools/ocr_poc.py (new), tests/test_ocr_poc.py (new), plume.py (APP_VERSION only), tests/test_translator_logic.py (version test), .gitignore, CHANGELOG.md, ROADMAP.md, docs/SESSION_HANDOFF.md. Local only: docs/SESSION_HANDOFF_ARCHIVE.md and notes/ocr_samples/. Commit "v1.82 - OCR proof of concept" on main; not pushed or tagged.
 - **Next:** Mark to approve the push; collect the 20-message set and rerun `python tools\ocr_poc.py`.
-
----
-
-## 2026-12-15 (Europe/London) — Claude Code (claude-sonnet-5-5), v1.81
-
-- **Brief:** v1.81 reliability follow-ups, given in the session prompt (no written brief entry). Scope: ElevenLabs retry, M6 two-instance protection, optional SimpleQueue.
-- **Done:** (1) `call_elevenlabs_tts` and `_http_post_json` now share `_http_retry_allowed` (x-should-retry false stops, true retries unlisted 5xx, 4xx other than 408/429 never retried, 408 retried) and `_make_retry_waiter` (Retry-After, 30 s budget, jittered cap, `cancel_event.wait` so Stop wakes it, callbacks only for real retries; speech now also feeds `_on_retry_detail`). (2) `SingleInstance` (named mutex + auto-reset event, keyed on config path); `main()` signals the running instance, which shows itself from the existing 200 ms `_poll_restore_hotkey`; `--allow-multiple` / `PLUME_ALLOW_MULTIPLE=1` opts out. Chosen over a file lock because it also stops the stale-in-memory-state overwrite a lock around the writer cannot prevent, and reuses the existing poll (no WNDPROC subclassing). APP_VERSION 1.81.
-- **Not done:** SimpleQueue (M4) skipped: not small (many `after()` call sites). `bool(data.get("changes_made"))` still unfixed.
-- **Tests:** 847 to 862, all OK, no network. 6 s launch smoke OK (temp copy, temp config). Live: second launch exited rc 0 in 0.8 s with the first still running; `--allow-multiple` ran a third. Hotkey: production Plume not running; Plume held Ctrl+Shift+T (an outside RegisterHotKey got 1409, free again after exit). The keypress effect itself (quick translate firing) was not observed, so still pending. Second-launch window raise not visually checked with a hidden-to-tray window.
-- **Files:** plume.py, tests/test_translator_logic.py, CHANGELOG.md, ROADMAP.md, docs/SESSION_HANDOFF.md. Not pushed or tagged.
