@@ -328,7 +328,7 @@ class TestReplyPrompts(unittest.TestCase):
             writing={"mode": "Translate", "strength": "Balanced", "role": "Friend"},
             default_french_formality=plume.FORM_FORMAL)
         prompt = plume.build_reply_prompt(config, "Friendly")
-        self.assertIn("Register tones (background only): warm", prompt)
+        self.assertIn("Register tones (background only): Primary tone: warm", prompt)
         self.assertIn(plume.FORM_FORMAL, prompt)
         self.assertIn(plume.build_writing_profile_instruction(config["writing"]),
                       prompt)

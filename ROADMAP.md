@@ -11,7 +11,7 @@ protection; changes reviewed and pushed manually per `AGENTS.md` (no auto-push).
 
 ---
 
-**Current version:** `v1.92` (Zone chat reply flow). `v1.91` (Coloured chat channels and garbled-OCR rejection in Watch), `v1.90` (Quick-compose bar, + Phrasebook into a named book, 350-character Phrasebook entries), `v1.89` (Conversation flow: thread memory, three banner reply choices, shorthand gloss and + Phrasebook), `v1.88` (Banner polish and Watch safety), `v1.87` (ESO-safe ASCII emoticons and opt-in Watch chat), `v1.86` (Same-area capture hotkey, quiet auto-reply and banner), `v1.85` (Ten replies, quick pick and copy), `v1.84` (Capture fixes and five ready-to-send replies), `v1.83` (ESO chat capture to translation) and `v1.82` (OCR proof of concept) are pushed and tagged, as are `v1.81` (Reliability follow-ups) and `v1.80` (Bug-hunt fixes from notes_032). Every release from notes_031 is now built (audited against `plume.py` v1.73).
+**Current version:** `v1.93` (Three-tone blending and tone lint). `v1.92` (Zone chat reply flow), `v1.91` (Coloured chat channels and garbled-OCR rejection in Watch), `v1.90` (Quick-compose bar, + Phrasebook into a named book, 350-character Phrasebook entries), `v1.89` (Conversation flow: thread memory, three banner reply choices, shorthand gloss and + Phrasebook), `v1.88` (Banner polish and Watch safety), `v1.87` (ESO-safe ASCII emoticons and opt-in Watch chat), `v1.86` (Same-area capture hotkey, quiet auto-reply and banner), `v1.85` (Ten replies, quick pick and copy), `v1.84` (Capture fixes and five ready-to-send replies), `v1.83` (ESO chat capture to translation) and `v1.82` (OCR proof of concept) are pushed and tagged, as are `v1.81` (Reliability follow-ups) and `v1.80` (Bug-hunt fixes from notes_032). Every release from notes_031 is now built (audited against `plume.py` v1.73).
 
 > **Archive:** Full release specs (`v1.1` through `v1.72`; the v1.73 section stays below in this file) and sequencing notes live verbatim in [`ROADMAP_ARCHIVE.md`](ROADMAP_ARCHIVE.md).
 
@@ -61,6 +61,12 @@ not drop-ins; each release below lists the corrections they need.
   **Correction:** `pcm_to_wav_bytes` is locked, so the odd-byte/frame-alignment trim
   goes in `build_speech_wav_bytes`, not there. Update `speech_rate_note` (v1.72) so the
   pitch caveat disappears when preservation is on.
+
+- **v1.93 — Three-tone blending and tone lint.** *Built (notes_036 Proposal 4).*
+  Seven hard tone conflicts, two soft tensions, `resolve_tones_with_report`
+  (`validate_tones` unchanged), clear conflict advisories, a weighted tone prompt
+  with per-tone guardrails, and a local lint for added reassurance or laughter and
+  lost negation under Terse.
 
 - **v1.92 — Zone chat reply flow.** *Built (notes_036 Proposal 1, without "+ @Name").*
   Channel parsed from chat labels and shown in the banner heading; **Reply...**

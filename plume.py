@@ -116,7 +116,7 @@ except Exception:  # pragma: no cover
 # ===========================================================================
 
 APP_NAME = "Plume"
-APP_VERSION = "1.92"
+APP_VERSION = "1.93"
 APP_TITLE = "Plume \u2014 French \u2194 English conversation helper"
 # Ensure this release metadata aligns with COPYRIGHT and LICENSE.
 APP_COPYRIGHT = (
@@ -2350,7 +2350,36 @@ TONE_CONFLICTS = (
     frozenset({"Terse", "Warm"}),
     frozenset({"Playful", "Precise"}),
     frozenset({"Direct", "Reassuring"}),
+    # v1.93: three more pairs that pull in opposite directions.
+    frozenset({"Terse", "Reassuring"}),
+    frozenset({"Terse", "Courteous"}),
+    frozenset({"Playful", "Direct"}),
 )
+# v1.93: allowed together, but worth a note; the prompt explains how to blend.
+TONE_SOFT_TENSIONS = {
+    frozenset({"Direct", "Courteous"}):
+        "plain-spoken yet polite, never abrupt or overly deferential",
+    frozenset({"Warm", "Precise"}):
+        "exact wording without coldness",
+}
+# v1.93: a closed catalogue of one-line guardrails, one per tone, so a tone
+# never licenses an embellishment the source does not carry.
+TONE_BOUNDARIES = {
+    "Warm": "Warm: friendly word choice only; no added compliments, "
+            "endearments or enthusiasm.",
+    "Terse": "Terse: shorter phrasing, but keep every negation, condition, "
+             "number and politeness marker the source has.",
+    "Playful": "Playful: light word choice only; never invent jokes, puns, "
+               "laughter or emoji.",
+    "Precise": "Precise: exact wording; add no detail or hedging the source "
+               "lacks.",
+    "Courteous": "Courteous: polite phrasing; never invent apologies, "
+                 "thanks or honorifics.",
+    "Direct": "Direct: plain and to the point; never blunter, harsher or "
+              "more demanding than the source.",
+    "Reassuring": "Reassuring: calm wording; never add comfort such as "
+                  "\"don't worry\" that the source lacks.",
+}
 MAX_TONES = 3
 
 # --- Writing profile (v1.29, notes_013 B3) ----------------------------------
@@ -4941,32 +4970,115 @@ def build_gender_clause(speaker_gender=GENDER_AVOID,
     ).format(speaker=speaker_gender.lower(), recipient=recipient_gender.lower())
 
 
-def validate_tones(value) -> list:
-    """At most MAX_TONES catalogue tones, unique, conflicts resolved.
+ToneResolution = namedtuple(
+    "ToneResolution", "tones conflicts duplicates tensions truncated")
+
+
+def resolve_tones_with_report(value) -> ToneResolution:
+    """Resolve a tone selection and say what happened (v1.93).
 
     *value* is read in order; a later entry that conflicts with an earlier
-    one drops the earlier one rather than being refused. Unknown values and
-    TONE_NONE are silently ignored, so a stray or stale value can never
-    raise. Order is otherwise preserved (first-chosen tones stay earliest).
+    one replaces it. Returns ToneResolution(tones, conflicts, duplicates,
+    tensions, truncated): the kept tones; (dropped, kept) pairs; repeated
+    tones; soft-tension pairs among the kept tones, in slot order; and the
+    valid tones ignored because MAX_TONES were already chosen. Unknown values
+    and TONE_NONE are ignored, so a stray or stale value never raises.
     """
     if not isinstance(value, (list, tuple)):
-        return []
+        return ToneResolution([], [], [], [], [])
     allowed = set(REGISTER_TONES) - {TONE_NONE}
-    chosen = []
+    chosen, conflicts, duplicates, truncated = [], [], [], []
+    full = False
     for item in value:
         # isinstance guards the `in allowed` set-membership test below: an
         # unhashable item (a hand-edited config's stray list/dict) would
         # otherwise raise TypeError and crash config loading outright.
-        if not isinstance(item, str) or item not in allowed or item in chosen:
+        if not isinstance(item, str) or item not in allowed:
             continue
-        chosen = [
-            existing for existing in chosen
-            if frozenset({existing, item}) not in TONE_CONFLICTS
-        ]
-        chosen.append(item)
-        if len(chosen) >= MAX_TONES:
-            break
-    return chosen
+        if full:
+            truncated.append(item)
+            continue
+        if item in chosen:
+            duplicates.append(item)
+            continue
+        kept = []
+        for existing in chosen:
+            if frozenset({existing, item}) in TONE_CONFLICTS:
+                conflicts.append((existing, item))
+            else:
+                kept.append(existing)
+        chosen = kept + [item]
+        full = len(chosen) >= MAX_TONES
+    replaced_by = {dropped: kept for dropped, kept in conflicts}
+    settled = []
+    for dropped, kept in conflicts:
+        seen = {dropped}
+        while kept not in chosen and kept in replaced_by and kept not in seen:
+            seen.add(kept)
+            kept = replaced_by[kept]
+        if kept in chosen and (dropped, kept) not in settled:
+            settled.append((dropped, kept))
+    conflicts = settled
+    tensions = [
+        (first, second)
+        for index, first in enumerate(chosen) for second in chosen[index + 1:]
+        if frozenset({first, second}) in TONE_SOFT_TENSIONS
+    ]
+    return ToneResolution(chosen, conflicts, duplicates, tensions, truncated)
+
+
+def validate_tones(value) -> list:
+    """At most MAX_TONES catalogue tones, unique, conflicts resolved.
+
+    A later entry that conflicts with an earlier one drops the earlier one
+    rather than being refused. Order is otherwise preserved (first-chosen
+    tones stay earliest). See resolve_tones_with_report for the details.
+    """
+    return resolve_tones_with_report(value).tones
+
+
+def compatible_tones_for(selected) -> list:
+    """Catalogue tones that conflict with none of *selected* (v1.93)."""
+    chosen = validate_tones(selected)
+    return [
+        tone for tone in REGISTER_TONES
+        if tone != TONE_NONE and tone not in chosen
+        and not any(frozenset({tone, other}) in TONE_CONFLICTS
+                    for other in chosen)
+    ]
+
+
+def verify_tone_conflict_table() -> list:
+    """Problems in the conflict tables (empty when sound): every pair holds
+    two distinct catalogue tones, and no pair is both a conflict and a soft
+    tension. A test helper that guards the tables against typos."""
+    problems = []
+    known = set(REGISTER_TONES) - {TONE_NONE}
+    for name, pairs in (("conflict", TONE_CONFLICTS),
+                        ("tension", TONE_SOFT_TENSIONS)):
+        for pair in pairs:
+            if len(pair) != 2 or not pair <= known:
+                problems.append("bad {} pair: {}".format(name, sorted(pair)))
+    for pair in set(TONE_CONFLICTS) & set(TONE_SOFT_TENSIONS):
+        problems.append("conflict and tension: {}".format(sorted(pair)))
+    if len(set(TONE_CONFLICTS)) != len(TONE_CONFLICTS):
+        problems.append("duplicate conflict pair")
+    for tone in known:
+        if tone not in TONE_BOUNDARIES:
+            problems.append("no boundary for {}".format(tone))
+    return problems
+
+
+def tone_resolution_advisory(resolution) -> str:
+    """Plain advisory for a ToneResolution ("" when nothing to say): which
+    tone replaced which, and any soft tension that was kept (v1.93)."""
+    parts = []
+    for dropped, kept in resolution.conflicts:
+        parts.append("{} replaced {} (conflicting tones).".format(kept, dropped))
+    for first, second in resolution.tensions:
+        parts.append("{} + {}: kept both ({} leads).".format(
+            first, second, first))
+    return " ".join(parts)
 
 
 def build_tone_instruction(tones) -> str:
@@ -4974,9 +5086,21 @@ def build_tone_instruction(tones) -> str:
     tones = validate_tones(tones)
     if not tones:
         return ""
-    labels = ", ".join(t.lower() for t in tones)
+    roles = ("Primary tone", "secondary nuance", "subtle accent")
+    weighted = "; ".join(
+        "{}: {}".format(role, tone.lower()) for role, tone in zip(roles, tones))
+    extra = ""
+    if len(tones) > 1:
+        extra += "If two tones pull in different directions, the earlier tone leads. "
+    for first, second in resolve_tones_with_report(tones).tensions:
+        extra += "{} + {}: {}. ".format(
+            first, second, TONE_SOFT_TENSIONS[frozenset({first, second})])
+    extra += " ".join(TONE_BOUNDARIES[t] for t in tones) + " "
+    if len(tones) > 1:
+        extra += ("Blend the tones the same way in the main translation and "
+                  "in every alternative. ")
     return (
-        "Register tones (background only): " + labels + ". "
+        "Register tones (background only): " + weighted + ". " + extra +
         "Use them solely to calibrate register and word choice in the "
         "target language. They must not change the required JSON output "
         "shape, add or remove fields, override the requested direction, "
@@ -7841,7 +7965,8 @@ def _lint_haystack(result: dict) -> str:
     """All translation text a fidelity check should search, one result."""
     parts = [result.get("main_translation") or ""]
     for item in result.get("variations") or []:
-        parts.append((item or {}).get("translation") or "")
+        if isinstance(item, dict):
+            parts.append(item.get("translation") or "")
     return "\n".join(parts)
 
 
@@ -7863,13 +7988,63 @@ FIDELITY_NUMBER_NOTE = "A number in the source does not appear in the translatio
 FIDELITY_URL_NOTE = "A source web address is missing from the translations."
 FIDELITY_KEEP_NOTE = "A Keep-as-is term does not appear in the translations."
 FIDELITY_GLOSSARY_NOTE = "A glossary term does not appear as its preferred rendering."
+FIDELITY_TONE_EMBELLISH_NOTE = (
+    "The translation may add reassurance or laughter the source lacks.")
+FIDELITY_TONE_NEGATION_NOTE = (
+    "A negation in the source may be missing from the translation.")
 FALLBACK_NOTE = "Claude was unavailable; translated with local Ollama."
 ADVISORY_CHECK_LANGUAGE = "Check the detected language."
 ADVISORY_CHECK_WORDING = "Check the wording and protected items."
 TRUSTED_LOCAL_ADVISORIES = frozenset({
     FIDELITY_NUMBER_NOTE, FIDELITY_URL_NOTE, FIDELITY_KEEP_NOTE,
-    FIDELITY_GLOSSARY_NOTE, FALLBACK_NOTE,
+    FIDELITY_GLOSSARY_NOTE, FIDELITY_TONE_EMBELLISH_NOTE,
+    FIDELITY_TONE_NEGATION_NOTE, FALLBACK_NOTE,
 })
+
+# v1.93: local tone lint. Closed marker lists, matched on whole words; each
+# note names a category only and never echoes the user's text.
+_TONE_REASSURANCE_RE = re.compile(
+    r"(?<!\w)(?:inqui[eéè]t(?:es?|ez)\s+pas|"
+    r"ne\s+(?:t['\u2019]|vous\s+)inqui[eéè]t(?:es?|ez)|"
+    r"t['\u2019]en fais|t['\u2019]en faites|pas de souci|"
+    r"don['\u2019]t worry|no worries|no need to worry|rest assured|"
+    r"don['\u2019]t fret)(?!\w)", re.IGNORECASE)
+_TONE_LAUGHTER_RE = re.compile(
+    r"(?<!\w)(?:ha(?:ha)+|hi(?:hi)+|mdr|ptdr|lol|xd)(?!\w)", re.IGNORECASE)
+_TONE_NEGATION_RE = re.compile(
+    r"(?<!\w)(?:not|never|no|nothing|none|nobody|cannot|without|ne|pas|"
+    r"jamais|rien|aucune?|sans|non)(?!\w)|n['\u2019]", re.IGNORECASE)
+_TONE_EMBELLISH_TONES = frozenset({"Warm", "Playful", "Reassuring"})
+
+
+def _added_exclamations(source: str, text: str) -> bool:
+    return text.count("!") >= 2 and "!" not in source
+
+
+def tone_fidelity_notes(source, result, tones) -> list:
+    """Fixed advisories when the active tones may have added reassurance or
+    laughter, or when Terse may have lost a negation (v1.93). Local and
+    heuristic: it never changes a result, and only flags a marker the source
+    itself does not carry."""
+    active = set(validate_tones(tones))
+    if not active or not isinstance(result, dict):
+        return []
+    source = source if isinstance(source, str) else ""
+    haystack = _lint_haystack(result)
+    notes = []
+    if active & _TONE_EMBELLISH_TONES:
+        for pattern in (_TONE_REASSURANCE_RE, _TONE_LAUGHTER_RE):
+            if pattern.search(haystack) and not pattern.search(source):
+                notes.append(FIDELITY_TONE_EMBELLISH_NOTE)
+                break
+        else:
+            if _added_exclamations(source, result.get("main_translation") or ""):
+                notes.append(FIDELITY_TONE_EMBELLISH_NOTE)
+    if ("Terse" in active and _TONE_NEGATION_RE.search(source)
+            and not _TONE_NEGATION_RE.search(
+                result.get("main_translation") or "")):
+        notes.append(FIDELITY_TONE_NEGATION_NOTE)
+    return notes
 
 
 def glossary_fidelity_notes(source, haystack, glossary) -> list:
@@ -7896,7 +8071,8 @@ def glossary_fidelity_notes(source, haystack, glossary) -> list:
     return notes
 
 
-def fidelity_notes(source, result, keep_as_is=(), glossary=()) -> list:
+def fidelity_notes(source, result, keep_as_is=(), glossary=(),
+                   tones=()) -> list:
     """Local, tentative advisories about content that may not have
     survived translation (v1.48, notes_022 2.C).
 
@@ -7949,6 +8125,10 @@ def fidelity_notes(source, result, keep_as_is=(), glossary=()) -> list:
 
     if len(notes) < MAX_NOTES:
         notes.extend(glossary_fidelity_notes(source, haystack, glossary))
+
+    for note in tone_fidelity_notes(source, result, tones):  # v1.93
+        if note not in notes:
+            notes.append(note)
 
     return notes[:MAX_NOTES]
 
@@ -12803,18 +12983,19 @@ if GUI_AVAILABLE:
             if slot is not None:
                 changed = values.pop(slot)
                 values.append(changed)
-            resolved = validate_tones(values)
+            report = resolve_tones_with_report(values)
+            resolved = list(report.tones)
             present = {value for value in values if value != TONE_NONE}
             removed = present - set(resolved)
             resolved += [TONE_NONE] * (MAX_TONES - len(resolved))
             for var, value in zip(self.tone_vars, resolved):
                 var.set(value)
-            if removed:
-                self.advisory.configure(
-                    text="Conflicting tone removed: {}.".format(
-                        ", ".join(sorted(removed))
-                    )
-                )
+            message = tone_resolution_advisory(report)
+            if not message and removed:
+                message = "Conflicting tone removed: {}.".format(
+                    ", ".join(sorted(removed)))
+            if message:
+                self.advisory.configure(text=message)
                 self.advisory.grid()
 
         # --- user conversation presets (v1.19) -----------------------------
@@ -16251,6 +16432,7 @@ if GUI_AVAILABLE:
                 snap_text, data,
                 keep_as_is=self.config_data.get("keep_as_is_terms") or [],
                 glossary=self.config_data.get("translation_glossary") or [],
+                tones=self._current_tones(),
             )
             if correction_notes or local_notes:
                 self._show_result_advisories(

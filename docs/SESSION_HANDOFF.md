@@ -10,6 +10,18 @@ and Codex CLI. Update it at the end of every session.
 
 ---
 
+## 2026-12-16 (Europe/London) — Claude Code (claude-sonnet-5-5), v1.93
+
+- **Brief:** v1.93 Three-tone blending and tone lint (pasted release plan, notes_036 Proposal 4). Commit locally on `main`; no push until Mark approves.
+- **Done:** `TONE_CONFLICTS` 4 to 7 pairs; `TONE_SOFT_TENSIONS` (Direct+Courteous, Warm+Precise; advisory only); `TONE_BOUNDARIES` (one guardrail line per tone); `resolve_tones_with_report` returning `ToneResolution(tones, conflicts, duplicates, tensions, truncated)` with `validate_tones` now delegating (same results); `compatible_tones_for`, `verify_tone_conflict_table`, `tone_resolution_advisory`; `build_tone_instruction` now "Primary tone; secondary nuance; subtle accent", tension notes, boundaries, blend-across-alternatives line; `tone_fidelity_notes` (added reassurance/laughter/exclamations under Warm/Playful/Reassuring; lost negation under Terse) via `fidelity_notes(tones=)`, called from `_deliver` with `_current_tones()`; two new fixed notes in `TRUSTED_LOCAL_ADVISORIES`; `_on_tone_change` shows "X replaced Y (conflicting tones)." or "A + B: kept both (A leads).". `_lint_haystack` now skips non-dict variations. "Later choice wins" kept as today (the slot you just changed wins; slot order sets prompt weight).
+- **Tests:** 1459 to 1518, all OK (`tests/test_v193_tone_blending.py`, 59). One v1.84 assertion updated for the new prompt wording.
+- **Not checked:** live Claude output under the new prompt (translation wording will differ), the lint's false-positive rate on real text (it is heuristic: "no"/"ne"/"pas" count as negation, "lol"/"mdr" as laughter), a screenshot of the advisory label.
+- **Questions for Mark:** are Terse+Reassuring, Terse+Courteous and Playful+Direct really conflicts? Keep "later choice wins"?
+- **Files:** plume.py, tests/test_v193_tone_blending.py (new), tests/test_v184_capture_replies.py, version assertions in three tests, CHANGELOG.md, ROADMAP.md, docs/SESSION_HANDOFF.md.
+- **Branch:** `main`, one local commit, not pushed.
+
+---
+
 ## 2026-12-16 (Europe/London) — Claude Code (claude-sonnet-5-5), v1.92
 
 - **Brief:** v1.92 Zone chat reply flow (pasted release plan, notes_036 Proposal 1 items 1-3, no "+ @Name", no gate changes). Commit locally on `main`; no push.
@@ -60,17 +72,5 @@ and Codex CLI. Update it at the end of every session.
 - **Questions for Mark:** + Phrasebook adds to the working list (lost on Clear or exit unless saved as a book): auto-save to a named book instead? Long lines are cut to the Phrasebook's 80-character limit: raise it? Thread memory is on by default: keep?
 - **Files:** plume.py, plume_config.example.json, tests/test_v189_conversation_flow.py (new), tests/test_translator_logic.py, tests/test_v184_capture_replies.py, tests/test_v185_ten_replies.py, tests/test_v186_quick_reply_banner.py, tests/test_v187_watch_and_emoticons.py, tests/test_v188_banner_polish_watch_safety.py, CHANGELOG.md, README.md, ROADMAP.md, docs/SESSION_HANDOFF.md. Local only: docs/SESSION_HANDOFF_ARCHIVE.md (v1.84 entry moved there).
 - **Branch:** `main`, one local commit, not pushed or tagged.
-
----
-
-## 2026-12-16 (Europe/London) — Claude Code, v1.88
-
-- **Brief:** v1.88 Banner polish and Watch safety (pasted brief, from notes_035). Commit locally on `main` only; no push, tag or release (Quill handles GitHub).
-- **Done:** (1) Reply numbers neutral grey (`REPLY_NUMBER_IDLE`), selected number green. (2) `QuickReplyBanner` hover pause, resume `BANNER_RESUME_MS` (2 s) after the pointer leaves, remaining time kept; Enter/Leave only, no focus. (3) `banner_corner` setting; `banner_geometry(corner, work_area)` and `_monitor_work_area(point)` (monitor of the remembered chat area). (4) Watch fuse (`capture_watch_max_replies` 20, `capture_watch_idle_minutes` 30, 0 = off), auto-stop reason in status line and notice, live counter in `_refresh_status`. (5) `capture_watch_chime` (winsound SystemAsterisk, async). (6) `capture_watch_hotkey_chord` + `WatchHotkey` (id 4), blank by default, refuses O/P/R/T/Z and the enabled Capture chord. `APP_VERSION` 1.88. New keys in `plume_config.example.json`.
-- **Tests:** 1155 to 1193, all OK (`tests/test_v188_banner_polish_watch_safety.py`, 38 tests; v1.87 test stub and `test_app_version` updated).
-- **Checked live (Tk, Windows 11):** all four corners placed inside the work area; focus-holder window stayed foreground throughout banner show, hover and leave; ex-style flags confirmed; hover held a 3 s banner alive for 4.5 s then closed ~4.6 s after leave; reply numbers grey/green in dark and light (screenshot checked).
-- **Not checked:** second monitor with a real offset, real mouse hover, live ESO Watch cycle, a real Watch hotkey press, chime audibly, frozen `Plume.exe` rebuild (not touched).
-- **Files:** plume.py, plume_config.example.json, tests/test_v188_banner_polish_watch_safety.py, tests/test_v187_watch_and_emoticons.py, tests/test_translator_logic.py, CHANGELOG.md, README.md, ROADMAP.md, docs/SESSION_HANDOFF.md.
-- **Branch:** `main`, one local commit, not pushed.
 
 ---

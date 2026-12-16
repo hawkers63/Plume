@@ -12,6 +12,13 @@ This file was started on 22 November 2026 from the git commit subjects on
 
 ## [Unreleased]
 
+## [1.93] - 2026-12-16
+
+- **Tone conflicts:** seven pairs now conflict (added Terse + Reassuring, Terse + Courteous, Playful + Direct). The choice you just made wins, as before; saved presets and defaults with a newly conflicting pair are tidied on load.
+- **Clear tone notes:** picking a conflicting tone says which replaced which ("Terse replaced Reassuring (conflicting tones)."). Direct + Courteous and Warm + Precise are allowed but noted ("kept both").
+- **Weighted tone prompt:** the first tone leads, the second adds nuance and the third is a subtle accent; the prompt explains how to blend soft tensions, adds one guardrail line per active tone, and asks for the same blend in the main translation and every alternative.
+- **Local tone lint:** a fixed advisory when a Warm, Playful or Reassuring tone may have added reassurance, laughter or several exclamation marks the source lacks, and when Terse may have lost a negation. It never shows your text and never changes the result.
+
 ## [1.92] - 2026-12-16
 
 - **Channel in the banner:** the quick-reply banner now says "French zone chat" (or group, guild, officer, yell chat) when the label names the channel, OCR misreads such as "7onc" included. Say chat keeps the usual heading.
