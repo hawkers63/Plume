@@ -116,7 +116,7 @@ except Exception:  # pragma: no cover
 # ===========================================================================
 
 APP_NAME = "Plume"
-APP_VERSION = "1.91"
+APP_VERSION = "1.92"
 APP_TITLE = "Plume \u2014 French \u2194 English conversation helper"
 # Ensure this release metadata aligns with COPYRIGHT and LICENSE.
 APP_COPYRIGHT = (
@@ -853,14 +853,132 @@ def _chat_message_records(text: str, line_confs=None) -> list:
     return [(lbl, msg, tuple(found)) for lbl, msg, found in records if msg]
 
 
+# --- Chat channels and own-name matching (v1.92) -----------------------------
+
+ChatLabel = namedtuple("ChatLabel", "sender channel raw")
+
+_CHAT_CHANNEL_ALIASES = (
+    (re.compile(r"^[z27sil]?[o0]n[ce]{1,2}$", re.IGNORECASE), "zone"),
+    (re.compile(r"^(?:groupe?|party)$", re.IGNORECASE), "group"),
+    (re.compile(r"^guilde?\s*\d?$", re.IGNORECASE), "guild"),
+    (re.compile(r"^(?:officer|officier)\s*\d?$", re.IGNORECASE), "officer"),
+    (re.compile(r"^(?:says?|dit)$", re.IGNORECASE), "say"),
+    (re.compile(r"^(?:yells?|crie)$", re.IGNORECASE), "yell"),
+)
+# "[Name] zone:" - a name, an optional closing bracket, then the channel word.
+_CHAT_LABEL_PARTS_RE = re.compile(
+    r"^\s*[\[\(\{\|]?\s*([^\n\[\]\(\)\{\}\|]{1,48}?)\s*[\]\)\}\|]?"
+    r"\s+([A-Za-z0-9]{2,8}(?:\s*\d)?)\s*[:;.,]?\s*$"
+)
+_CHANNEL_BANNER_HEADERS = {
+    name: "French {} chat \u2014 reply copied to clipboard".format(name)
+    for name in ("zone", "group", "guild", "officer", "yell")
+}  # "say" keeps the generic heading
+# Say and yell get no extra guidance: they are local, one-to-one talk.
+_CHANNEL_PROMPT_GUIDANCE = {
+    "zone": (
+        "Channel context: public Zone chat. Keep replies warm and welcoming, "
+        "and clear enough for strangers reading a busy channel."),
+    "group": (
+        "Channel context: Group chat. Keep replies friendly and concise so "
+        "teammates can read them mid-fight."),
+    "guild": (
+        "Channel context: Guild chat. Keep replies warm and relaxed, as "
+        "between guildmates."),
+    "officer": (
+        "Channel context: Guild officer chat. Keep replies clear, "
+        "constructive and courteous."),
+}
+_OCR_CONFUSABLE_MAP = str.maketrans({"0": "o", "1": "l", "|": "l", "5": "s",
+                                     "i": "l"})
+WATCH_IGNORE_FUZZY_MIN_LEN = 5      # folded match only (0/o, 1/l/i, rn/m ...)
+WATCH_IGNORE_FUZZY_RATIO_MIN_LEN = 7  # one dropped or added character too
+WATCH_IGNORE_FUZZY_RATIO = 0.82
+
+
+def _channel_from_token(token: str) -> str:
+    token = (token or "").strip()
+    for pattern, canonical in _CHAT_CHANNEL_ALIASES:
+        if pattern.match(token):
+            return canonical
+    return ""
+
+
+def parse_chat_label(label) -> ChatLabel:
+    """(sender, channel, raw) for a label such as "[Name] zone: ".
+
+    channel is "zone", "group", "guild", "officer", "say" or "yell" (OCR
+    misreads such as "7onc" included), or "" when unknown. Never raises.
+    """
+    if not isinstance(label, str) or not label.strip():
+        return ChatLabel("", "", "")
+    raw = label.strip()
+    match = _CHAT_LABEL_PARTS_RE.match(raw)
+    if match:
+        return ChatLabel(match.group(1).strip(" :;.,@"),
+                         _channel_from_token(match.group(2)), raw)
+    brackets = re.findall(
+        r"[\[\(\{\|]\s*([^\]\)\}\|\n]{1,48}?)\s*[\]\)\}\|]", raw)
+    if len(brackets) >= 2:  # "[Zone] [Name]:"
+        return ChatLabel(brackets[-1].strip(" :;.,@"),
+                         _channel_from_token(brackets[0]), raw)
+    if brackets:
+        return ChatLabel(brackets[0].strip(" :;.,@"), "", raw)
+    return ChatLabel("", "", raw)
+
+
+def chat_channel_of(text) -> str:
+    """The channel of the first chat line of *text* ("" when unknown)."""
+    if not isinstance(text, str) or not text.strip():
+        return ""
+    first = text.strip().splitlines()[0]
+    return parse_chat_label(_split_one_sender_label(first)[0]).channel
+
+
+def quick_reply_banner_header(channel="") -> str:
+    """The banner heading, naming the channel when it is known."""
+    key = channel.strip().casefold() if isinstance(channel, str) else ""
+    return _CHANNEL_BANNER_HEADERS.get(key, QUICK_REPLY_BANNER_HEADER)
+
+
+def channel_prompt_guidance(channel="") -> str:
+    """One line of channel guidance for the reply prompts ("" if none)."""
+    key = channel.strip().casefold() if isinstance(channel, str) else ""
+    return _CHANNEL_PROMPT_GUIDANCE.get(key, "")
+
+
+def _fold_ocr_confusables(text: str) -> str:
+    """Fold common Tesseract slips (0/o, 1/l/i, 5/s, rn/m, vv/w) for names."""
+    folded = text.casefold().translate(_OCR_CONFUSABLE_MAP)
+    folded = folded.replace("rn", "m").replace("vv", "w")
+    return re.sub(r"[^a-z0-9]+", "", folded)
+
+
 def sender_matches_ignore(label: str, ignore_name: str) -> bool:
-    """True when *ignore_name* matches the sender inside *label*."""
+    """True when *ignore_name* is the sender inside *label* (v1.92: also with
+    one OCR misread). The tolerant match compares the parsed sender only and
+    needs a name of WATCH_IGNORE_FUZZY_MIN_LEN or more characters, so other
+    players' similar short names are never swallowed."""
     target = coerce_watch_ignore_sender(ignore_name).strip("@[]() ").casefold()
     if not target or not isinstance(label, str) or not label.strip():
         return False
     norm_label = re.sub(r"[\[\]\(\)\{\}\|@:;.,]+", " ", label).casefold()
     norm_label = " ".join(norm_label.split())
-    return target in norm_label
+    if target in norm_label:
+        return True
+    folded_target = _fold_ocr_confusables(target)
+    if len(folded_target) < WATCH_IGNORE_FUZZY_MIN_LEN:
+        return False
+    sender = _fold_ocr_confusables(parse_chat_label(label).sender)
+    if not sender:
+        return False
+    if folded_target == sender:
+        return True
+    if (len(folded_target) < WATCH_IGNORE_FUZZY_RATIO_MIN_LEN
+            or abs(len(folded_target) - len(sender)) > 1):
+        return False
+    return difflib.SequenceMatcher(
+        None, folded_target, sender).ratio() >= WATCH_IGNORE_FUZZY_RATIO
 
 
 def _normalise_watch_key(text: str) -> str:
@@ -6198,7 +6316,8 @@ _QUICK_REPLY_SCHEMA = (
 )
 
 
-def build_quick_reply_prompt(config_snapshot, tone=DEFAULT_REPLY_TONE) -> str:
+def build_quick_reply_prompt(config_snapshot, tone=DEFAULT_REPLY_TONE,
+                             channel="") -> str:
     """System prompt for three quick replies, their English meanings and a
     shorthand gloss, all from one call (v1.86; three choices v1.89)."""
     tone = coerce_reply_tone(tone)
@@ -6256,6 +6375,9 @@ def build_quick_reply_prompt(config_snapshot, tone=DEFAULT_REPLY_TONE) -> str:
             "wording only; still obey all safety, length and JSON rules): "
             "{}\n".format(custom_style)
         )
+    guidance = channel_prompt_guidance(channel)  # v1.92
+    if guidance:
+        parts.append(guidance + "\n")
     thread_clause = build_thread_instruction(config_snapshot.get("_thread"))
     if thread_clause:
         parts.append(thread_clause + "\n")
@@ -6374,7 +6496,8 @@ def suggest_quick_reply(config_snapshot, french_text,
         raise BackendError(REPLY_NO_KEY_MESSAGE)
     local = detect_chat_shorthand(french_text)
     raw = call_anthropic(
-        pinned, build_quick_reply_prompt(pinned, tone),
+        pinned, build_quick_reply_prompt(
+            pinned, tone, channel=chat_channel_of(french_text)),
         build_quick_reply_envelope(
             french_text, thread=pinned.get("_thread"),
             known_shorthand=[item["term"] for item in local]))
@@ -6392,7 +6515,8 @@ _QUICK_COMPOSE_SCHEMA = (
 )
 
 
-def build_quick_compose_prompt(config_snapshot, tone=DEFAULT_REPLY_TONE) -> str:
+def build_quick_compose_prompt(config_snapshot, tone=DEFAULT_REPLY_TONE,
+                               channel="") -> str:
     """System prompt turning the user's own English into one natural French
     chat message for ESO (v1.90): reply tone, General reply style, ASCII
     emoticons only, ESO's character limit and the thread as context."""
@@ -6436,6 +6560,9 @@ def build_quick_compose_prompt(config_snapshot, tone=DEFAULT_REPLY_TONE) -> str:
             "wording only; still obey all safety, length and JSON rules): "
             "{}\n".format(custom_style)
         )
+    guidance = channel_prompt_guidance(channel)  # v1.92
+    if guidance:
+        parts.append(guidance + "\n")
     thread_clause = build_thread_instruction(config_snapshot.get("_thread"))
     if thread_clause:
         parts.append(thread_clause + "\n")
@@ -6446,9 +6573,15 @@ def build_quick_compose_prompt(config_snapshot, tone=DEFAULT_REPLY_TONE) -> str:
     return "".join(parts)
 
 
-def build_quick_compose_envelope(english_text: str, thread=None) -> str:
-    """The user turn for Quick compose, bounded as JSON (v1.90)."""
+def build_quick_compose_envelope(english_text: str, thread=None,
+                                 replying_to: str = "") -> str:
+    """The user turn for Quick compose, bounded as JSON (v1.90). v1.92:
+    *replying_to*, the English of the message being answered, is added when
+    the bar was opened from the banner's Reply... button."""
     payload = {"english": english_text}
+    incoming = thread_line(replying_to) if replying_to else ""
+    if incoming:
+        payload["replying_to"] = incoming
     lines = normalise_thread_lines(thread)
     if lines:
         payload["recent_conversation"] = lines
@@ -6492,8 +6625,18 @@ def coerce_quick_compose_input(text) -> str:
     return " ".join(text.split()) if isinstance(text, str) else ""
 
 
+def format_compose_context_reminder(incoming_english, channel="",
+                                    limit=88) -> str:
+    """One-line "Replying to:" strip for the compose bar ("" if no text)."""
+    cleaned = _safe_short_string(incoming_english, limit)
+    if not cleaned:
+        return ""
+    name = channel.strip().capitalize() if isinstance(channel, str) else ""
+    return ("Replying ({}) to: ".format(name) if name else "Replying to: ") + cleaned
+
+
 def quick_compose(config_snapshot, english_text,
-                  tone=DEFAULT_REPLY_TONE) -> dict:
+                  tone=DEFAULT_REPLY_TONE, replying_to="", channel="") -> dict:
     """One Claude call: the user's English as natural ESO French (v1.90).
     Recent thread lines (snapshot "_thread") go along as context. Always
     Claude (no Ollama, no fallback); BackendError with a no-key message
@@ -6509,8 +6652,9 @@ def quick_compose(config_snapshot, english_text,
     if not claude_key_available(pinned):
         raise BackendError(QUICK_COMPOSE_NO_KEY_MESSAGE)
     raw = call_anthropic(
-        pinned, build_quick_compose_prompt(pinned, tone),
-        build_quick_compose_envelope(text, thread=pinned.get("_thread")))
+        pinned, build_quick_compose_prompt(pinned, tone, channel=channel),
+        build_quick_compose_envelope(
+            text, thread=pinned.get("_thread"), replying_to=replying_to))
     return parse_quick_compose_result(raw)
 
 
@@ -10564,8 +10708,10 @@ if GUI_AVAILABLE:
         HINT = "Enter: translate to French  \u00b7  Esc: cancel"
 
         def __init__(self, master, *, corner=DEFAULT_BANNER_CORNER, anchor=None,
-                     on_submit=None, on_cancel=None):
+                     on_submit=None, on_cancel=None, context_text="",
+                     initial_tone=DEFAULT_REPLY_TONE):
             super().__init__(master)
+            self.tone = coerce_reply_tone(initial_tone)  # session only (v1.92)
             self._closed = False
             self._had_focus = False
             self._busy = False
@@ -10588,12 +10734,25 @@ if GUI_AVAILABLE:
             self.configure(bg=accent)
             outer = tk.Frame(self, bg=bg, padx=10, pady=6)
             outer.pack(fill="both", expand=True, padx=2, pady=2)
+            self.context_label = None
+            if context_text:  # v1.92: what is being answered, one line
+                self.context_label = tk.Label(
+                    outer, text=context_text, bg=bg, fg=muted,
+                    font=("Segoe UI", 9, "italic"), anchor="w",
+                    justify="left", wraplength=520)
+                self.context_label.pack(fill="x", pady=(0, 4))
             row = tk.Frame(outer, bg=bg)
             row.pack(fill="x")
             tk.Label(
                 row, text="EN \u2192 FR", bg=bg, fg=accent,
                 font=("Segoe UI", 9, "bold"),
             ).pack(side="left", padx=(0, 8))
+            self.tone_button = tk.Button(
+                row, text=self.tone, command=self.cycle_tone,
+                bg=field, fg=muted, activebackground=field,
+                activeforeground=fg, relief="flat", bd=0, padx=6,
+                font=("Segoe UI", 8), cursor="hand2", takefocus=0)
+            self.tone_button.pack(side="right", padx=(8, 0))
             self.entry = tk.Entry(
                 row, width=54, font=("Segoe UI", 11), bg=field, fg=fg,
                 insertbackground=fg, relief="flat", bd=0,
@@ -10626,6 +10785,16 @@ if GUI_AVAILABLE:
             self.update_idletasks()
             set_foreground_window(top_level_hwnd(self.winfo_id()))
             self.entry.focus_force()
+
+        def cycle_tone(self):
+            """Next reply tone for this bar only; the saved tone is untouched."""
+            index = (REPLY_TONES.index(self.tone) + 1) % len(REPLY_TONES)
+            self.tone = REPLY_TONES[index]
+            try:
+                self.tone_button.configure(text=self.tone)
+                self.entry.focus_force()
+            except tk.TclError:  # pragma: no cover - closing
+                pass
 
         @staticmethod
         def _within_limit(proposed):
@@ -10713,8 +10882,9 @@ if GUI_AVAILABLE:
                      on_more=None, more_label="10 replies", on_close=None,
                      corner=DEFAULT_BANNER_CORNER, anchor=None, choices=None,
                      gloss="", on_pick=None, on_phrasebook=None,
-                     on_new_conversation=None):
+                     on_new_conversation=None, on_compose=None):
             super().__init__(master)
+            self._on_compose = on_compose
             self._after_id = None
             self._resume_id = None
             self._leave_id = None
@@ -10833,6 +11003,14 @@ if GUI_AVAILABLE:
                     padx=10, pady=3, font=("Segoe UI", 9, "bold"),
                     cursor="hand2", takefocus=0,
                 ).pack(side="left")
+            if is_reply and callable(on_compose):
+                tk.Button(
+                    actions, text="Reply\u2026", command=self._compose,
+                    bg=btn_bg, fg=btn_fg, activebackground=btn_bg,
+                    activeforeground=fg, relief="flat", bd=0,
+                    padx=8, pady=3, font=("Segoe UI", 9),
+                    cursor="hand2", takefocus=0,
+                ).pack(side="left", padx=(6, 0))
             if is_reply and callable(on_phrasebook):
                 tk.Button(
                     actions, text="+ Phrasebook", command=self._save_phrasebook,
@@ -10971,6 +11149,12 @@ if GUI_AVAILABLE:
             if self._closed or not callable(self._on_phrasebook):
                 return
             self._show_note(self._on_phrasebook(self._selected))
+
+        def _compose(self):
+            """Reply...: hand over to Quick compose (the app closes us)."""
+            if self._closed or not callable(self._on_compose):
+                return
+            self._on_compose()
 
         def _start_new_conversation(self):
             if self._closed or not callable(self._on_new_conversation):
@@ -11156,6 +11340,7 @@ if GUI_AVAILABLE:
             self._compose_hotkey = QuickComposeHotkey(
                 self.config_data.get("quick_compose_hotkey_chord"))
             self._compose_bar = None
+            self._compose_context = None  # v1.92: {"english", "channel"}
             self._compose_previous = 0  # HWND in front before the bar opened
             self._compose_id = 0
             self._compose_cancel = threading.Event()
@@ -13757,8 +13942,10 @@ if GUI_AVAILABLE:
             self._remember_turn(incoming=french_text, reply=first)
             incoming_english = data.get("incoming_english", "")
             memory_on = thread_memory_allowed(self.config_data)
+            channel = chat_channel_of(french_text)
+            context = {"english": incoming_english, "channel": channel}
             self._show_quick_reply_banner(
-                QUICK_REPLY_BANNER_HEADER,
+                quick_reply_banner_header(channel),
                 incoming_english=incoming_english,
                 reply_french=first,
                 reply_english=choices[0]["english"],
@@ -13772,6 +13959,7 @@ if GUI_AVAILABLE:
                     french_text, incoming_english, choices[index]),
                 on_new_conversation=(
                     (lambda: self._new_conversation()) if memory_on else None),
+                on_compose=lambda: self._open_quick_compose(context),
             )
 
         def _quick_reply_pick(self, choice):
@@ -13834,9 +14022,13 @@ if GUI_AVAILABLE:
 
         # --- Quick compose (v1.90) -------------------------------------------
 
-        def _open_quick_compose(self):
+        def _open_quick_compose(self, reply_context=None):
             """Open the one-line English bar near the banner corner. Records
-            the window in front first so focus can go back to it."""
+            the window in front first so focus can go back to it.
+            *reply_context* ({"english", "channel"}, from the banner's
+            Reply... button) adds a "Replying to:" strip and goes to Claude
+            with the English the user types; it is dropped when the bar
+            closes and never written to disk (v1.92)."""
             bar = self._compose_bar
             if bar is not None:
                 try:
@@ -13865,9 +14057,16 @@ if GUI_AVAILABLE:
                 anchor = (((area[0] + area[2]) // 2, (area[1] + area[3]) // 2)
                           if area else None)
             self._dismiss_quick_reply_banner()
+            if not isinstance(reply_context, dict):
+                reply_context = None
+            self._compose_context = reply_context
+            strip = (format_compose_context_reminder(
+                reply_context.get("english", ""), reply_context.get("channel", ""))
+                if reply_context else "")
             try:
                 self._compose_bar = QuickComposeBar(
-                    self,
+                    self, context_text=strip,
+                    initial_tone=self.config_data.get("reply_tone"),
                     corner=coerce_banner_corner(
                         self.config_data.get("banner_corner")),
                     anchor=anchor,
@@ -13882,6 +14081,7 @@ if GUI_AVAILABLE:
             was in front before it opened (never raises; if that window is
             gone Windows simply picks the next one)."""
             bar, self._compose_bar = self._compose_bar, None
+            self._compose_context = None
             previous, self._compose_previous = self._compose_previous, 0
             self._compose_cancel.set()  # anything still in flight is dropped
             if bar is not None:
@@ -13904,14 +14104,20 @@ if GUI_AVAILABLE:
             snapshot["_thread"] = self._thread_context("")
             self._compose_cancel = cancel = threading.Event()
             snapshot["_cancel_event"] = cancel
-            tone = coerce_reply_tone(self.config_data.get("reply_tone"))
+            pill = getattr(bar, "tone", None)
+            tone = coerce_reply_tone(
+                pill if isinstance(pill, str) else self.config_data.get("reply_tone"))
+            context = getattr(self, "_compose_context", None) or {}
+            extra = ({"replying_to": context.get("english", ""),
+                      "channel": context.get("channel", "")}
+                     if context else {})
             self._compose_id += 1
             cid = self._compose_id
             bar.set_busy("Translating to French\u2026  (Esc cancels)")
 
             def worker():
                 try:
-                    payload = ("ok", quick_compose(snapshot, text, tone))
+                    payload = ("ok", quick_compose(snapshot, text, tone, **extra))
                 except (BackendError, TranslationValidationError) as exc:
                     payload = ("error", str(exc))
                 except Exception as exc:  # pragma: no cover - defensive

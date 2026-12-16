@@ -10,6 +10,17 @@ and Codex CLI. Update it at the end of every session.
 
 ---
 
+## 2026-12-16 (Europe/London) — Claude Code (claude-sonnet-5-5), v1.92
+
+- **Brief:** v1.92 Zone chat reply flow (pasted release plan, notes_036 Proposal 1 items 1-3, no "+ @Name", no gate changes). Commit locally on `main`; no push.
+- **Done:** (1) `parse_chat_label`, `chat_channel_of`, `quick_reply_banner_header` (zone/group/guild/officer/yell named; say keeps the generic heading so v1.89 tests and wording are unchanged). (2) `sender_matches_ignore` folds OCR confusables on the parsed sender; folded-equal for 5+ chars, ratio >= 0.82 only for 7+ chars and length within 1. Known limit: one changed letter in a 7+ letter name matches (indistinguishable from a misread); `|` inside a name breaks bracket parsing. (3) `channel_prompt_guidance` (zone, group, guild, officer only) appended to `build_quick_reply_prompt` / `build_quick_compose_prompt`; `suggest_quick_reply` derives the channel from the label itself, so no call-site changes. (4) `QuickReplyBanner(on_compose=)` adds **Reply...**; `QuickComposeBar(context_text=, initial_tone=)` adds the strip and a tone pill (`bar.tone`, cycles `REPLY_TONES`, per bar only). (5) `_open_quick_compose(reply_context)`; `_compose_context` lives only on the app and is cleared on close; `quick_compose(..., replying_to, channel)` only receives them when set. No new config key (`capture_zone_address_sender` not added; it belongs with "+ @Name").
+- **Tests:** 1394 to 1459, all OK (`tests/test_v192_zone_reply_flow.py`, 65; below the plan's 60-75 only in code size, not count). Banner with five buttons measures 463 px wide, bar with strip 609 px (Tk, headless). Not run: live Claude output, a real ESO session, a screenshot of the banner, the exe.
+- **Questions for Mark:** keep Reply... and the pill? Should channel guidance be on by default (it is now)? "+ @Name" later or dropped?
+- **Files:** plume.py, tests/test_v192_zone_reply_flow.py (new), CHANGELOG.md, ROADMAP.md, docs/SESSION_HANDOFF.md (+ archive move).
+- **Branch:** `main`, one local commit, not pushed.
+
+---
+
 ## 2026-12-16 (Europe/London) — Claude Code (claude-opus-5-5), v1.91
 
 - **Brief:** v1.91 Coloured chat channels and garbled-OCR rejection in Watch (pasted brief; no written brief in this file). Mark's in-game samples (local, git-ignored) show in-game detection works, but one- and two-character OCR fragments raised false "French message detected" alerts while no French was spoken. Out of scope and not planned: the whisper/mention-only Watch filter (Mark does not monitor whispers, tells or mentions). Commit locally on `main` only; no push, tag or release.
@@ -61,17 +72,5 @@ and Codex CLI. Update it at the end of every session.
 - **Not checked:** second monitor with a real offset, real mouse hover, live ESO Watch cycle, a real Watch hotkey press, chime audibly, frozen `Plume.exe` rebuild (not touched).
 - **Files:** plume.py, plume_config.example.json, tests/test_v188_banner_polish_watch_safety.py, tests/test_v187_watch_and_emoticons.py, tests/test_translator_logic.py, CHANGELOG.md, README.md, ROADMAP.md, docs/SESSION_HANDOFF.md.
 - **Branch:** `main`, one local commit, not pushed.
-
----
-
-## 2026-12-16 (Europe/London) — Antigravity (Gemini), v1.87
-
-- **Brief:** Push/release v1.86 on GitHub, then build v1.87: ESO-safe ASCII text emoticons in replies (`:)`, `:p`, `xD`, `;)`) and the opt-in background **Watch chat** monitor with configurable interval (default 10 seconds, switchable off per session to protect tokens).
-- **Done:** (1) Pushed `main` (`64c75bb`), created tag `v1.86`, and published GitHub Release `Plume v1.86` (triggers `build-exe.yml`). (2) `normalise_chat_emoticons()` converts Unicode smiley emoji to plain ASCII emoticons and drops untranslatable pictographs (such as shopping carts) while leaving existing ASCII emoticons and French accents untouched; wired into `parse_reply_result` and `parse_quick_reply_result`, and both prompts explicitly ask for ASCII text emoticons instead of Unicode emoji. (3) `plume_ocr.text_mask_signature`, `mask_signature_changed`, and `capture_and_read_if_changed` add a fast HSV text-mask change gate so Watch skips Tesseract when chat is unchanged or faded out (ignoring 3D camera movement behind transparent chat). (4) Opt-in per-session **Watch** / **Stop watch** button in the Translation heading (plus **Toggle chat watch** in the tray menu), always **off** on launch; Settings adds **Watch chat interval** (`10 seconds` to `10 minutes`, default `10 seconds`) and optional **Ignore my own name**. Pure helpers `split_chat_messages`, `sender_matches_ignore`, and `select_new_watch_message` join wrapped lines, skip unsent `Say:` input-bar lines, fuzzy-deduplicate seen lines, and ignore own-sender messages and the last copied reply; Watch also skips ticks during banner clipboard cooldown or when Plume covers the area. `APP_VERSION` 1.87.
-- **Tests:** 1136 to 1155, all OK (`python -m unittest discover -s tests`; new `tests/test_v187_watch_and_emoticons.py`, 19 tests; `test_app_version` updated). No network, screen or Tesseract in unit tests.
-- **Checked live (local Pillow + Tk on Windows 11, temp config):** Pillow text-mask gate ignored background colour changes behind white text (124 == 124), triggered on a new white line (124 -> 272), and skipped blank frames (0). Full `PlumeApp` at `1000x600` with `Raw OCR ▸`, `Capture chat`, `Same area`, and `Watch` / `Stop watch` all visible fit inside `hdr_w=435` (`watch_right=435`, `stop_right=435`, `fits=True`). `SettingsDialog` saved and reloaded `capture_watch_interval_seconds` and `capture_watch_ignore_sender`.
-- **Not checked:** live ESO timed Watch cycle across multiple intervals, coloured chat channels (`CHAT_HUE_WINDOWS`), frozen `Plume.exe` rebuild.
-- **Files:** plume.py, plume_ocr.py, plume_config.example.json, tests/test_v187_watch_and_emoticons.py (new), tests/test_translator_logic.py, README.md, CHANGELOG.md, docs/SESSION_HANDOFF.md. Local only: docs/SESSION_HANDOFF_ARCHIVE.md (v1.82 entry moved there). Committed on `main`; not pushed or tagged.
-- **Next:** Mark to test ASCII emoticons and Watch chat in live ESO and approve pushing / tagging v1.87.
 
 ---

@@ -12,6 +12,14 @@ This file was started on 22 November 2026 from the git commit subjects on
 
 ## [Unreleased]
 
+## [1.92] - 2026-12-16
+
+- **Channel in the banner:** the quick-reply banner now says "French zone chat" (or group, guild, officer, yell chat) when the label names the channel, OCR misreads such as "7onc" included. Say chat keeps the usual heading.
+- **Reply... button:** the banner opens Quick compose with a one-line "Replying (Zone) to: ..." strip. The English you type goes to Claude with the English of the message you are answering. Nothing is saved; it is dropped when the bar closes.
+- **Tone pill on Quick compose:** click to cycle the reply tone for that message only; the saved Reply tone is unchanged.
+- **Channel guidance:** quick replies and Quick compose add one line of guidance for zone, group, guild and officer chat (warm and clear for strangers, brief mid-fight, and so on).
+- **Ignore my name while watching** now tolerates an OCR misread inside the name (0/o, 1/l/i, rn/m, a dropped or added letter in names of seven or more characters). Names must differ by two letters or more to stay visible; a single changed letter in a long name is indistinguishable from a misread.
+
 ## [1.91] - 2026-12-16
 
 - **Zone chat labels:** Watch, Capture chat and the French check now read "[Name] zone: message" (and group, guild and officer channel words) as a sender label, so the name and channel word are taken out of the message, **Ignore my own name while watching** works for zone chat, and a zone message wrapped onto the next line is joined to its sender. Common OCR misreads are tolerated: the channel word read as "once", "7onc", "z0ne" or "one"; a closing "|" for "]"; a stray colon inside the name. The unsent "Zone:" input bar is still skipped, and the says / dit / whispers labels are unchanged.
