@@ -116,7 +116,7 @@ except Exception:  # pragma: no cover
 # ===========================================================================
 
 APP_NAME = "Plume"
-APP_VERSION = "1.87"
+APP_VERSION = "1.88"
 APP_TITLE = "Plume \u2014 French \u2194 English conversation helper"
 # Ensure this release metadata aligns with COPYRIGHT and LICENSE.
 APP_COPYRIGHT = (
@@ -338,6 +338,7 @@ REPLY_GREEN_TEXT = "#FFFFFF"
 REPLY_GREEN_OFF = ("#B7CDB8", "#33463A")
 REPLY_GREEN_OFF_TEXT = ("#4A5A4B", "#9BAA9C")
 REPLY_SELECTED_FILL = ("#DCEEDD", "#1F3D27")
+REPLY_NUMBER_IDLE = ("gray40", "gray60")  # v1.88: calm neutral, light / dark
 # Keys the Suggested replies window answers to (v1.85).
 REPLY_WINDOW_KEYS = (
     "<Up>", "<Down>", "<Key-1>", "<Key-2>", "<Key-3>", "<Key-4>", "<Key-5>",
@@ -404,6 +405,7 @@ WATCH_SEEN_MAX_ENTRIES = 25
 WATCH_SIMILARITY_THRESHOLD = 0.84
 WATCH_SELF_REPLY_SIMILARITY = 0.80
 WATCH_STOPPED_STATUS = "Chat watch stopped."
+WATCH_AUTO_STOP_HEADER = "Watch stopped itself"
 WATCH_NO_AREA_STATUS = "No remembered area yet. Use Capture chat first."
 WATCH_NO_KEY_MESSAGE = (
     "Watch chat needs a Claude API key. Add one in Settings (or set "
@@ -519,6 +521,100 @@ def coerce_watch_interval_seconds(value) -> int:
     else:
         return DEFAULT_WATCH_INTERVAL_SECONDS
     return number if number in _WATCH_VALID_SECONDS else DEFAULT_WATCH_INTERVAL_SECONDS
+
+
+# --- Banner polish and Watch safety (v1.88) ---------------------------------
+BANNER_CORNERS = ("Bottom-right", "Top-right", "Top-centre", "Bottom-centre")
+DEFAULT_BANNER_CORNER = "Bottom-right"
+BANNER_RESUME_MS = 2000  # countdown resumes this long after the pointer leaves
+DEFAULT_WATCH_MAX_REPLIES = 20
+MAX_WATCH_MAX_REPLIES = 999
+DEFAULT_WATCH_IDLE_MINUTES = 30
+MAX_WATCH_IDLE_MINUTES = 600
+# Ctrl+Shift+O is the default Capture chord; P, R, T, Z are Plume's own.
+_WATCH_HOTKEY_RESERVED = _RESERVED_CHORD_LETTERS | frozenset("O")
+WATCH_HOTKEY_OFF_LABEL = "Off (none)"
+WATCH_HOTKEY_CHOICES = (WATCH_HOTKEY_OFF_LABEL,) + tuple(
+    "Ctrl+Shift+" + c for c in "ABCDEFGHIJKLMNQSUVWXY")  # not O, P, R, T, Z
+WATCH_HOTKEY_ID = 4
+_WATCH_HOTKEY_CLASS = "PlumeWatchHotkey"
+
+
+def coerce_banner_corner(value) -> str:
+    """One of BANNER_CORNERS (case-insensitive, 'center' accepted), else default."""
+    if isinstance(value, str):
+        text = value.strip().casefold().replace("center", "centre")
+        for corner in BANNER_CORNERS:
+            if corner.casefold() == text:
+                return corner
+    return DEFAULT_BANNER_CORNER
+
+
+def coerce_limit_count(value, default, maximum) -> int:
+    """A whole number 0..maximum (0 = off); anything else gives *default*."""
+    if isinstance(value, bool):
+        return default
+    if isinstance(value, str):
+        try:
+            value = int(value.strip())
+        except ValueError:
+            return default
+    if not isinstance(value, int):
+        return default
+    return min(max(value, 0), maximum)
+
+
+def coerce_watch_max_replies(value) -> int:
+    return coerce_limit_count(
+        value, DEFAULT_WATCH_MAX_REPLIES, MAX_WATCH_MAX_REPLIES)
+
+
+def coerce_watch_idle_minutes(value) -> int:
+    return coerce_limit_count(
+        value, DEFAULT_WATCH_IDLE_MINUTES, MAX_WATCH_IDLE_MINUTES)
+
+
+def coerce_watch_hotkey_chord(value) -> str:
+    """Canonical 'Ctrl+Shift+X' for the Watch toggle hotkey, or '' (unset).
+
+    Blank, malformed and clashing chords (Plume's own P, R, T, Z and the
+    Capture default O) all give '' so the hotkey stays off."""
+    if not isinstance(value, str) or not value.strip():
+        return ""
+    try:
+        _vk, chord = parse_capture_chord(value)
+    except ValueError:
+        return ""
+    return "" if chord[-1] in _WATCH_HOTKEY_RESERVED else chord
+
+
+def watch_fuse_reason(replies, max_replies, idle_seconds, max_minutes) -> str:
+    """Why Watch should auto-stop now ('' when it should keep going)."""
+    if max_replies and replies >= max_replies:
+        return "Watch stopped: {} replies this session (your limit).".format(
+            replies)
+    if max_minutes and idle_seconds >= max_minutes * 60:
+        return "Watch stopped: no new message for {} minutes.".format(
+            max_minutes)
+    return ""
+
+
+def play_watch_chime() -> bool:
+    """Soft, non-blocking system chime (winsound; Windows only). Never raises."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import winsound
+        winsound.PlaySound(
+            "SystemAsterisk", winsound.SND_ALIAS | winsound.SND_ASYNC)
+        return True
+    except Exception:  # pragma: no cover - platform dependent
+        return False
+
+
+def format_watch_counter(replies) -> str:
+    return "Watch: {} {} this session".format(
+        replies, "reply" if replies == 1 else "replies")
 
 
 def watch_interval_label(seconds) -> str:
@@ -1326,6 +1422,7 @@ KEYBOARD_SHORTCUTS = (
     ("F1 or Ctrl+/", "This list"),
     ("Ctrl+Shift+P", "Restore Plume from the tray (opt-in, system-wide)"),
     ("Ctrl+Shift+O", "Capture chat / quiet reply (opt-in; chord in Settings)"),
+    ("Watch chord", "Start or stop Watch chat (off until you pick one in Settings)"),
     ("Replies window: Up / Down", "Move the selected reply"),
     ("Replies window: 1-9, 0", "Select reply 1-9, or 10"),
     ("Replies window: Ctrl+C", "Copy the selected reply (French only)"),
@@ -1951,6 +2048,12 @@ DEFAULT_CONFIG = {
     # Background Watch chat (v1.87): session-only toggle, always OFF on launch.
     "capture_watch_interval_seconds": DEFAULT_WATCH_INTERVAL_SECONDS,
     "capture_watch_ignore_sender": "",
+    # Banner polish and Watch safety (v1.88). Hotkey is blank (off) by default.
+    "banner_corner": DEFAULT_BANNER_CORNER,
+    "capture_watch_max_replies": DEFAULT_WATCH_MAX_REPLIES,
+    "capture_watch_idle_minutes": DEFAULT_WATCH_IDLE_MINUTES,
+    "capture_watch_chime": False,
+    "capture_watch_hotkey_chord": "",
 }
 
 
@@ -2291,6 +2394,15 @@ def load_config():
         config.get("capture_watch_interval_seconds"))
     config["capture_watch_ignore_sender"] = coerce_watch_ignore_sender(
         config.get("capture_watch_ignore_sender"))
+    config["banner_corner"] = coerce_banner_corner(config.get("banner_corner"))
+    config["capture_watch_max_replies"] = coerce_watch_max_replies(
+        config.get("capture_watch_max_replies"))
+    config["capture_watch_idle_minutes"] = coerce_watch_idle_minutes(
+        config.get("capture_watch_idle_minutes"))
+    config["capture_watch_chime"] = _coerce_bool(
+        config.get("capture_watch_chime"), DEFAULT_CONFIG["capture_watch_chime"])
+    config["capture_watch_hotkey_chord"] = coerce_watch_hotkey_chord(
+        config.get("capture_watch_hotkey_chord"))
     for key in _CONSENT_KEYS:
         config[key] = config.get(key) is True
 
@@ -2693,6 +2805,22 @@ class CaptureHotkey(IsolatedHotkey):
             vk=vk, mods=CAPTURE_HOTKEY_MODS,
             hotkey_id=CAPTURE_HOTKEY_ID, window_class=_CAPTURE_HOTKEY_CLASS,
         )
+
+
+class WatchHotkey(IsolatedHotkey):
+    """The v1.88 opt-in Watch toggle chord (blank by default), id 4, its own
+    window class: the same proven isolated-HWND mechanism as the others."""
+
+    def __init__(self, chord=""):
+        self.chord = coerce_watch_hotkey_chord(chord)
+        vk = parse_capture_chord(self.chord)[0] if self.chord else 0
+        super().__init__(
+            vk=vk, mods=CAPTURE_HOTKEY_MODS,
+            hotkey_id=WATCH_HOTKEY_ID, window_class=_WATCH_HOTKEY_CLASS,
+        )
+
+    def start(self) -> str:
+        return super().start() if self.chord else ""
 
 
 # ---------------------------------------------------------------------------
@@ -5060,13 +5188,63 @@ def suggest_quick_reply(config_snapshot, french_text,
     return parse_quick_reply_result(raw)
 
 
-def banner_geometry(screen_size, banner_size, margin_x=20, margin_y=64) -> tuple:
-    """(x, y) bottom-right corner above the taskbar, clamped >= 12 px (v1.86)."""
-    screen_w, screen_h = screen_size
-    width, height = banner_size
-    x = max(12, int(screen_w) - int(width) - int(margin_x))
-    y = max(12, int(screen_h) - int(height) - int(margin_y))
+def banner_geometry(screen_size, banner_size, margin_x=20, margin_y=64,
+                    corner=DEFAULT_BANNER_CORNER, work_area=None) -> tuple:
+    """(x, y) for the banner in *corner*, clamped >= 12 px (v1.86, v1.88).
+
+    With a *work_area* (left, top, right, bottom) the banner stays inside it
+    (so it clears the taskbar on the right monitor) and uses a small margin;
+    without one it falls back to the whole screen and the old bottom margin."""
+    width, height = int(banner_size[0]), int(banner_size[1])
+    corner = coerce_banner_corner(corner)
+    if work_area:
+        left, top, right, bottom = (int(v) for v in work_area)
+        margin_y = 16
+    else:
+        left, top = 0, 0
+        right, bottom = int(screen_size[0]), int(screen_size[1])
+    if corner.endswith("centre"):
+        x = left + (right - left - width) // 2
+    else:
+        x = right - width - int(margin_x)
+    if corner.startswith("Top"):
+        y = top + int(margin_y if work_area else 24)
+    else:
+        y = bottom - height - int(margin_y)
+    x = max(left + 12, min(x, right - width - 12))
+    y = max(top + 12, min(y, bottom - height - 12))
     return x, y
+
+
+def _monitor_work_area(point):
+    """Work area (l, t, r, b) of the monitor nearest screen *point* (x, y),
+    else None (v1.88). Keeps the banner on the game's monitor, off the taskbar."""
+    if sys.platform != "win32" or not point:
+        return None
+    try:
+        from ctypes import wintypes
+        user32 = ctypes.windll.user32
+
+        class _MonitorInfo(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD),
+                        ("rcMonitor", wintypes.RECT),
+                        ("rcWork", wintypes.RECT),
+                        ("dwFlags", wintypes.DWORD)]
+
+        user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
+        user32.MonitorFromPoint.restype = ctypes.c_void_p
+        user32.GetMonitorInfoW.argtypes = [
+            ctypes.c_void_p, ctypes.POINTER(_MonitorInfo)]
+        monitor = user32.MonitorFromPoint(
+            wintypes.POINT(int(point[0]), int(point[1])), 2)  # NEAREST
+        info = _MonitorInfo()
+        info.cbSize = ctypes.sizeof(_MonitorInfo)
+        if not monitor or not user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
+            return None
+        work = info.rcWork
+        return (work.left, work.top, work.right, work.bottom)
+    except Exception:  # pragma: no cover - platform dependent
+        return None
 
 
 def _apply_noactivate_window(hwnd) -> bool:
@@ -6780,6 +6958,55 @@ if GUI_AVAILABLE:
                 variable=self.watch_interval_var, width=130,
             ).grid(row=0, column=1, sticky="w")
             row += 1
+            corner_row = ctk.CTkFrame(body, fg_color="transparent")
+            corner_row.grid(row=row, column=0, sticky="w", **pad)
+            ctk.CTkLabel(corner_row, text="Banner corner").grid(
+                row=0, column=0, sticky="w", padx=(0, 8))
+            self.banner_corner_var = ctk.StringVar(
+                value=coerce_banner_corner(self._config.get("banner_corner")))
+            ctk.CTkOptionMenu(
+                corner_row, values=list(BANNER_CORNERS),
+                variable=self.banner_corner_var, width=140,
+            ).grid(row=0, column=1, sticky="w")
+            row += 1
+            fuse_row = ctk.CTkFrame(body, fg_color="transparent")
+            fuse_row.grid(row=row, column=0, sticky="w", **pad)
+            ctk.CTkLabel(fuse_row, text="Watch auto-stop: replies").grid(
+                row=0, column=0, sticky="w", padx=(0, 6))
+            self.watch_max_replies_entry = ctk.CTkEntry(fuse_row, width=54)
+            self.watch_max_replies_entry.insert(0, str(
+                coerce_watch_max_replies(
+                    self._config.get("capture_watch_max_replies"))))
+            self.watch_max_replies_entry.grid(row=0, column=1, sticky="w")
+            ctk.CTkLabel(fuse_row, text="idle minutes").grid(
+                row=0, column=2, sticky="w", padx=(14, 6))
+            self.watch_idle_entry = ctk.CTkEntry(fuse_row, width=54)
+            self.watch_idle_entry.insert(0, str(
+                coerce_watch_idle_minutes(
+                    self._config.get("capture_watch_idle_minutes"))))
+            self.watch_idle_entry.grid(row=0, column=3, sticky="w")
+            ctk.CTkLabel(fuse_row, text="(0 = off)", text_color="gray60").grid(
+                row=0, column=4, sticky="w", padx=(8, 0))
+            row += 1
+            chime_row = ctk.CTkFrame(body, fg_color="transparent")
+            chime_row.grid(row=row, column=0, sticky="w", **pad)
+            self.watch_chime_var = ctk.BooleanVar(
+                value=bool(self._config.get("capture_watch_chime")))
+            ctk.CTkCheckBox(
+                chime_row, text="Soft chime on a new message",
+                variable=self.watch_chime_var,
+            ).grid(row=0, column=0, sticky="w")
+            ctk.CTkLabel(chime_row, text="Watch hotkey").grid(
+                row=0, column=1, sticky="w", padx=(18, 6))
+            self.watch_hotkey_var = ctk.StringVar(
+                value=coerce_watch_hotkey_chord(
+                    self._config.get("capture_watch_hotkey_chord"))
+                or WATCH_HOTKEY_OFF_LABEL)
+            ctk.CTkOptionMenu(
+                chime_row, values=list(WATCH_HOTKEY_CHOICES),
+                variable=self.watch_hotkey_var, width=150,
+            ).grid(row=0, column=2, sticky="w")
+            row += 1
             ctk.CTkLabel(
                 body,
                 text="Ignore my own name while watching (optional character or @account)",
@@ -7007,6 +7234,15 @@ if GUI_AVAILABLE:
             self._config["capture_watch_ignore_sender"] = (
                 coerce_watch_ignore_sender(self.watch_ignore_entry.get())
             )
+            self._config["banner_corner"] = coerce_banner_corner(
+                self.banner_corner_var.get())
+            self._config["capture_watch_max_replies"] = coerce_watch_max_replies(
+                self.watch_max_replies_entry.get())
+            self._config["capture_watch_idle_minutes"] = coerce_watch_idle_minutes(
+                self.watch_idle_entry.get())
+            self._config["capture_watch_chime"] = bool(self.watch_chime_var.get())
+            self._config["capture_watch_hotkey_chord"] = (
+                coerce_watch_hotkey_chord(self.watch_hotkey_var.get()))
             self._config["capture_debug_save"] = bool(self.capture_debug_var.get())
             try:
                 set_launch_at_sign_in(want_launch)
@@ -8546,6 +8782,7 @@ if GUI_AVAILABLE:
                 self, text="Close", width=80, command=self.destroy,
             ).grid(row=4, column=0, pady=(2, 12))
             self._cards = []
+            self._numbers = []
             self._selected = 0
             self._bind_keys()
             self.after_idle(self._present)
@@ -8574,12 +8811,18 @@ if GUI_AVAILABLE:
             if not 0 <= index < len(self._cards):
                 return
             self._selected = index
+            numbers = getattr(self, "_numbers", [])
             for i, (card, fill) in enumerate(self._cards):
+                number = numbers[i] if i < len(numbers) else None
                 if i == index:
                     card.configure(fg_color=REPLY_SELECTED_FILL,
                                    border_width=2, border_color=REPLY_GREEN)
+                    if number is not None:
+                        number.configure(text_color=REPLY_GREEN)
                 else:
                     card.configure(fg_color=fill, border_width=0)
+                    if number is not None:
+                        number.configure(text_color=REPLY_NUMBER_IDLE)
             self._scroll_to(self._cards[index][0])
 
         def _scroll_to(self, card):
@@ -8621,6 +8864,7 @@ if GUI_AVAILABLE:
 
         def _clear_rows(self):
             self._cards = []
+            self._numbers = []
             for child in self.body.winfo_children():
                 child.destroy()
 
@@ -8705,7 +8949,7 @@ if GUI_AVAILABLE:
                 ctk.CTkLabel(
                     card, text=str(index + 1), width=26,
                     font=ctk.CTkFont(size=15, weight="bold"),
-                    text_color=REPLY_GREEN),
+                    text_color=REPLY_NUMBER_IDLE),
                 ctk.CTkLabel(
                     card, text=reply["french"], anchor="w", justify="left",
                     wraplength=380, font=ctk.CTkFont(size=15, weight="bold")),
@@ -8718,6 +8962,7 @@ if GUI_AVAILABLE:
                         len(reply["french"]), ESO_CHAT_MAX_CHARS,
                         " \u00b7 shortened" if reply["trimmed"] else "")),
             ]
+            self._numbers.append(labels[0])
             labels[0].grid(row=0, column=0, rowspan=3, padx=(8, 0))
             labels[1].grid(row=0, column=1, sticky="w", padx=6, pady=(8, 0))
             labels[2].grid(row=1, column=1, sticky="w", padx=6)
@@ -8755,9 +9000,16 @@ if GUI_AVAILABLE:
         def __init__(self, master, header, *, incoming_english="",
                      reply_french="", reply_english="", body_text="",
                      warning="", duration_seconds=DEFAULT_CAPTURE_BANNER_SECONDS,
-                     on_more=None, more_label="10 replies", on_close=None):
+                     on_more=None, more_label="10 replies", on_close=None,
+                     corner=DEFAULT_BANNER_CORNER, anchor=None):
             super().__init__(master)
             self._after_id = None
+            self._resume_id = None
+            self._leave_id = None
+            self._hovering = False
+            self._deadline = 0.0
+            self._remaining_ms = 0
+            self._time_label = None
             self._closed = False
             self._on_close = on_close
             self._on_more = on_more
@@ -8795,10 +9047,12 @@ if GUI_AVAILABLE:
                 wraplength=360,
             ).pack(side="left", fill="x", expand=True)
             duration = coerce_capture_banner_seconds(duration_seconds)
-            tk.Label(
-                top, text="{} s".format(duration), bg=bg, fg=muted,
+            self._duration_text = "{} s".format(duration)
+            self._time_label = tk.Label(
+                top, text=self._duration_text, bg=bg, fg=muted,
                 font=("Segoe UI", 9),
-            ).pack(side="left", padx=(8, 4))
+            )
+            self._time_label.pack(side="left", padx=(8, 4))
             tk.Button(
                 top, text="\u00d7", command=self.dismiss,
                 bg=bg, fg=muted, activebackground=btn_bg, activeforeground=fg,
@@ -8869,14 +9123,93 @@ if GUI_AVAILABLE:
             width = max(self.winfo_reqwidth(), 430)
             height = self.winfo_reqheight()
             screen = (self.winfo_screenwidth(), self.winfo_screenheight())
-            x, y = banner_geometry(screen, (width, height))
+            x, y = banner_geometry(
+                screen, (width, height), corner=corner,
+                work_area=_monitor_work_area(anchor))
             self.geometry("{}x{}+{}+{}".format(width, height, x, y))
             self.update_idletasks()
             if not _apply_noactivate_window(self.winfo_id()):
                 self.deiconify()
-            self._after_id = self.after(
-                int(duration * 1000), self.dismiss
-            )
+            self._bind_hover(self)
+            self._arm(int(duration * 1000))
+
+        # --- Hover pause (v1.88): Enter/Leave only; never focus. -----------
+
+        def _bind_hover(self, widget):
+            widget.bind("<Enter>", self._on_enter, add="+")
+            widget.bind("<Leave>", self._on_leave, add="+")
+            for child in widget.winfo_children():
+                self._bind_hover(child)
+
+        def _arm(self, ms):
+            """(Re)start the dismiss countdown with *ms* left."""
+            self._cancel_timer()
+            self._remaining_ms = max(int(ms), 0)
+            self._deadline = time.monotonic() + self._remaining_ms / 1000.0
+            self._after_id = self.after(self._remaining_ms, self.dismiss)
+
+        def _cancel_timer(self):
+            for name in ("_after_id", "_resume_id"):
+                after_id = getattr(self, name)
+                setattr(self, name, None)
+                if after_id is not None:
+                    try:
+                        self.after_cancel(after_id)
+                    except tk.TclError:  # pragma: no cover - already fired
+                        pass
+
+        def _on_enter(self, _event=None):
+            if self._closed:
+                return
+            leave_id, self._leave_id = self._leave_id, None
+            if leave_id is not None:
+                try:
+                    self.after_cancel(leave_id)
+                except tk.TclError:  # pragma: no cover
+                    pass
+            if not self._hovering:
+                self._hovering = True
+                if self._after_id is not None:  # countdown was running
+                    left = int((self._deadline - time.monotonic()) * 1000)
+                    self._remaining_ms = max(left, 1000)
+                self._cancel_timer()
+                if self._time_label is not None:
+                    self._time_label.configure(text="paused")
+            else:
+                self._cancel_timer()
+
+        def _on_leave(self, _event=None):
+            if self._closed or self._leave_id is not None:
+                return
+            # Moving between child widgets also fires Leave; confirm the
+            # pointer really left the banner before resuming.
+            self._leave_id = self.after(60, self._check_left)
+
+        def _check_left(self):
+            self._leave_id = None
+            if self._closed or not self._hovering:
+                return
+            try:
+                px, py = self.winfo_pointerxy()
+                inside = (self.winfo_rootx() <= px < self.winfo_rootx()
+                          + self.winfo_width()
+                          and self.winfo_rooty() <= py < self.winfo_rooty()
+                          + self.winfo_height())
+            except tk.TclError:  # pragma: no cover - closing
+                return
+            if inside:
+                return
+            self._hovering = False
+            self._cancel_timer()
+            self._resume_id = self.after(BANNER_RESUME_MS, self._resume)
+
+        def _resume(self):
+            self._resume_id = None
+            if self._closed or self._hovering:
+                return
+            if self._time_label is not None:
+                self._time_label.configure(text=self._duration_text)
+            self._arm(self._remaining_ms)
 
         def _invoke_more(self):
             callback = self._on_more
@@ -8891,11 +9224,16 @@ if GUI_AVAILABLE:
             self._closed = True
             after_id = self._after_id
             self._after_id = None
-            if after_id is not None:
-                try:
-                    self.after_cancel(after_id)
-                except tk.TclError:  # pragma: no cover - already fired
-                    pass
+            # v1.88: also drop any pending hover-resume / leave-check timers.
+            extra = [getattr(self, name, None)
+                     for name in ("_resume_id", "_leave_id")]
+            self._resume_id = self._leave_id = None
+            for pending in [after_id] + extra:
+                if pending is not None:
+                    try:
+                        self.after_cancel(pending)
+                    except tk.TclError:  # pragma: no cover - already fired
+                        pass
             on_close = self._on_close
             self._on_close = None
             if callable(on_close):
@@ -8966,6 +9304,10 @@ if GUI_AVAILABLE:
             self._watch_last_sig = None
             self._watch_seen = []
             self._watch_last_copied_reply = ""
+            self._watch_replies = 0  # v1.88: replies this Watch session
+            self._watch_last_new_ts = 0.0  # v1.88: last new message (monotonic)
+            self._watch_hotkey = WatchHotkey(
+                self.config_data.get("capture_watch_hotkey_chord"))
             self._capture_auto_pending = False  # v1.84: replies after this capture
             self._capture_restore_window = False
             self._capture_raw = ""  # Tesseract's reading, shown in the panel
@@ -9008,6 +9350,7 @@ if GUI_AVAILABLE:
             self._maybe_start_tray()
             self._sync_restore_hotkey()
             self._sync_quick_hotkey()
+            self._sync_watch_hotkey()
             self._sync_capture_hotkey()
             self.after(200, self._poll_restore_hotkey)
             self._maybe_start_import(sys.argv)
@@ -10791,9 +11134,10 @@ if GUI_AVAILABLE:
             self._refresh_status()
 
         def _refresh_status(self, state=None):
-            self.status_label.configure(
-                text=format_status(self.config_data, len(self._input_text()), state)
-            )
+            text = format_status(self.config_data, len(self._input_text()), state)
+            if getattr(self, "_watch_active", False):
+                text += " | " + format_watch_counter(self._watch_replies)
+            self.status_label.configure(text=text)
 
         def _schedule_status(self, state: str, request_id=None, speech=False) -> None:
             """Worker-thread-safe status update (v1.59, notes_026 2.C).
@@ -11085,6 +11429,7 @@ if GUI_AVAILABLE:
             self._cleanup_tts_file()
             self._restore_hotkey.stop()
             self._quick_hotkey.stop()
+            self._watch_hotkey.stop()
             self._capture_hotkey.stop()
             self._cancel_capture()
             self._stop_watch(status=False)
@@ -11194,6 +11539,31 @@ if GUI_AVAILABLE:
             else:
                 self._capture_hotkey.stop()
             self._refresh_capture_buttons()
+
+        def _sync_watch_hotkey(self):
+            """Start/stop the optional Watch toggle chord (v1.88). Blank means
+            off. Fails closed like its siblings: a chord that is taken, or that
+            matches the enabled Capture chord, is cleared with an advisory."""
+            chord = coerce_watch_hotkey_chord(
+                self.config_data.get("capture_watch_hotkey_chord"))
+            if self._watch_hotkey.chord != chord:
+                self._watch_hotkey.stop()
+                self._watch_hotkey = WatchHotkey(chord)
+            if not chord:
+                self._watch_hotkey.stop()
+                return
+            if (self.config_data.get("capture_hotkey")
+                    and chord == coerce_capture_chord(
+                        self.config_data.get("capture_hotkey_chord"))):
+                error = "{} is already the Capture chat chord.".format(chord)
+            else:
+                error = self._watch_hotkey.start()
+            if error:
+                self._watch_hotkey.stop()
+                self.config_data["capture_watch_hotkey_chord"] = ""
+                self._watch_hotkey = WatchHotkey("")
+                self.advisory.configure(text=error)
+                self.advisory.grid()
 
         def _quick_translate_from_clipboard(self):
             """Paste-replace, translate, auto-copy on accepted delivery
@@ -11442,9 +11812,17 @@ if GUI_AVAILABLE:
                     self._quick_reply_banner = None
 
             try:
+                area = self._capture_area()
+                anchor = (
+                    ((area[0] + area[2]) // 2, (area[1] + area[3]) // 2)
+                    if area else None
+                )
                 self._quick_reply_banner = QuickReplyBanner(
                     self, header, duration_seconds=duration,
-                    on_close=_clear, **kwargs
+                    on_close=_clear,
+                    corner=coerce_banner_corner(
+                        self.config_data.get("banner_corner")),
+                    anchor=anchor, **kwargs
                 )
             except tk.TclError:  # pragma: no cover - closing
                 self._quick_reply_banner = None
@@ -11921,6 +12299,8 @@ if GUI_AVAILABLE:
             self._watch_busy = True
             self._watch_last_sig = None
             self._watch_seen = []
+            self._watch_replies = 0
+            self._watch_last_new_ts = time.monotonic()
             self._refresh_capture_buttons()
             label = watch_interval_label(
                 self.config_data.get("capture_watch_interval_seconds")
@@ -11992,6 +12372,8 @@ if GUI_AVAILABLE:
             self._watch_after_id = None
             if not self._watch_active or wid != self._watch_id:
                 return
+            if self._watch_fuse_blown(notice=True):
+                return
             area = self._capture_area()
             if area is None:
                 self._stop_watch()
@@ -12055,6 +12437,9 @@ if GUI_AVAILABLE:
                 self._watch_busy = False
                 self._schedule_watch_tick(wid)
                 return
+            self._watch_last_new_ts = time.monotonic()
+            if self.config_data.get("capture_watch_chime"):
+                play_watch_chime()
             snapshot = claude_only_snapshot(self.config_data)
             snapshot["tones"] = self._current_tones()
             snapshot["writing"] = self._current_writing_profile()
@@ -12096,7 +12481,11 @@ if GUI_AVAILABLE:
             if kind == "ok":
                 self._copy(data["reply_french"])
                 self._watch_last_copied_reply = data["reply_french"]
+                self._watch_replies += 1
                 warning = " ".join(data.get("warnings", []))
+                reason = self._watch_fuse_reason()
+                if reason:
+                    warning = (warning + " " + reason).strip()
                 self._show_quick_reply_banner(
                     QUICK_REPLY_BANNER_HEADER,
                     incoming_english=data["incoming_english"],
@@ -12107,14 +12496,46 @@ if GUI_AVAILABLE:
                         french_text, data["incoming_english"]
                     ),
                 )
+                if reason:
+                    self._stop_watch(reason=reason)
+                    return
+                self._refresh_status(state=self._watch_state_text())
             else:
                 self._show_quick_reply_banner(
                     QUICK_REPLY_FAILED_HEADER, body_text=data
                 )
             self._schedule_watch_tick(wid)
 
-        def _stop_watch(self, status=True):
-            """Stop background chat monitoring immediately."""
+        def _watch_state_text(self) -> str:
+            return "watching chat every {} (click Stop watch to turn off)".format(
+                watch_interval_label(
+                    self.config_data.get("capture_watch_interval_seconds")))
+
+        def _watch_fuse_reason(self) -> str:
+            """Why Watch should auto-stop now, or '' (v1.88 safety fuse)."""
+            return watch_fuse_reason(
+                self._watch_replies,
+                coerce_watch_max_replies(
+                    self.config_data.get("capture_watch_max_replies")),
+                time.monotonic() - self._watch_last_new_ts,
+                coerce_watch_idle_minutes(
+                    self.config_data.get("capture_watch_idle_minutes")),
+            )
+
+        def _watch_fuse_blown(self, notice=False) -> bool:
+            """Auto-stop Watch if a limit is reached; True when it stopped."""
+            reason = self._watch_fuse_reason()
+            if not reason:
+                return False
+            self._stop_watch(reason=reason)
+            if notice:
+                self._show_quick_reply_banner(
+                    WATCH_AUTO_STOP_HEADER, body_text=reason)
+            return True
+
+        def _stop_watch(self, status=True, reason=""):
+            """Stop background chat monitoring immediately. *reason* (the
+            v1.88 safety fuse) replaces the plain stopped message."""
             was_active = getattr(self, "_watch_active", False)
             self._watch_id += 1
             self._watch_active = False
@@ -12129,7 +12550,7 @@ if GUI_AVAILABLE:
             try:
                 self._refresh_capture_buttons()
                 if status and was_active:
-                    self._refresh_status(state=WATCH_STOPPED_STATUS)
+                    self._refresh_status(state=reason or WATCH_STOPPED_STATUS)
             except tk.TclError:  # pragma: no cover - window closing
                 pass
 
@@ -12401,6 +12822,9 @@ if GUI_AVAILABLE:
             if self._capture_hotkey.fired.is_set():
                 self._capture_hotkey.fired.clear()
                 self._handle_capture_hotkey()
+            if self._watch_hotkey.fired.is_set():
+                self._watch_hotkey.fired.clear()
+                self._toggle_watch()
             self.after(200, self._poll_restore_hotkey)
 
         def _handle_capture_hotkey(self):
@@ -13082,6 +13506,7 @@ if GUI_AVAILABLE:
             self._maybe_start_tray()
             self._sync_restore_hotkey()
             self._sync_quick_hotkey()
+            self._sync_watch_hotkey()
             self._sync_capture_hotkey()
             self._refresh_conversation_preset_menu()
             if getattr(self, "_watch_active", False):

@@ -466,6 +466,16 @@ source.
   movement behind ESO's transparent chat box), deduplicates lines already on
   screen, ignores unsent `Say:` input-bar lines and your own replies/name,
   and can be switched off at any time from the heading button or tray menu.
+  **Safety fuse (v1.88):** Watch stops itself after **20 replies** in a
+  session or **30 minutes** with no new message (both adjustable in Settings,
+  `0` = off), says why, and the status line shows a live counter such as
+  "Watch: 4 replies this session". Optional extras, all off by default: a soft
+  chime on a new message, and a global hotkey to toggle Watch (blank until you
+  pick a `Ctrl+Shift+` letter; never P, R, T, Z or the Capture chord O).
+- **Quick-reply banner (v1.88):** hover to pause the countdown (it resumes
+  about 2 seconds after the pointer leaves); it never takes focus. **Banner
+  corner** in Settings: Bottom-right (default), Top-right, Top-centre or
+  Bottom-centre, kept inside the work area of the monitor holding your chat.
 - **Raw OCR ▸** (after a capture): what Tesseract read, with any changed or
   dropped words highlighted.
 - **Suggest replies** (below the translation, a green button that Tab and

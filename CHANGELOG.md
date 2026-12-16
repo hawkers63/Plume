@@ -12,6 +12,15 @@ This file was started on 22 November 2026 from the git commit subjects on
 
 ## [Unreleased]
 
+## [1.88] - 2026-12-16
+
+- **Reply-number labels:** in the 10-reply window only the selected row's number is green; the others are a calm neutral grey (`gray60` dark, `gray40` light). The green border/tint and green buttons are unchanged.
+- **Banner hover pause:** hovering the quick-reply banner pauses its countdown ("paused"); it resumes about 2 s after the pointer leaves, with the time that was left. Hover never activates it (`WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST` unchanged).
+- **Banner corner setting:** Bottom-right (default), Top-right, Top-centre, Bottom-centre, placed inside the work area of the monitor holding the remembered chat area.
+- **Watch safety fuse:** optional auto-stop after N replies per session (default 20) and M minutes with no new message (default 30); `0` turns either off. On auto-stop the button returns to **Watch**, the status line and a short notice give the reason. A live "Watch: N replies this session" counter shows in the status bar and resets when Watch starts.
+- **Optional Watch chime** (off by default, `winsound`) and **optional Watch toggle hotkey** (blank/off by default; `Ctrl+Shift+<letter>`, never P, R, T, Z or O). Watch still always starts off at launch.
+- New config keys: `banner_corner`, `capture_watch_max_replies`, `capture_watch_idle_minutes`, `capture_watch_chime`, `capture_watch_hotkey_chord`. `APP_VERSION` 1.88. Tests: `tests/test_v188_banner_polish_watch_safety.py`.
+
 ## [1.87] - 2026-12-16
 
 - **ESO-safe ASCII text emoticons in replies:** Suggested replies (both the 10-reply picker and quiet auto-reply) now instruct Claude to use plain ASCII text emoticons (`:)`, `:D`, `;)`, `:p`, `xD`) instead of Unicode graphical emoji, and `normalise_chat_emoticons` deterministically converts any stray Unicode smileys into ASCII emoticons while removing untranslatable pictographs so ESO never displays blank square boxes.

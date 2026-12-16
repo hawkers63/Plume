@@ -49,5 +49,10 @@
   "reply_instruction": "",
   "capture_banner_seconds": 10,
   "capture_watch_interval_seconds": 10,
-  "capture_watch_ignore_sender": ""
+  "capture_watch_ignore_sender": "",
+  "banner_corner": "Bottom-right",
+  "capture_watch_max_replies": 20,
+  "capture_watch_idle_minutes": 30,
+  "capture_watch_chime": false,
+  "capture_watch_hotkey_chord": ""
 }
