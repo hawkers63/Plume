@@ -56,5 +56,7 @@
   "capture_watch_chime": false,
   "capture_watch_hotkey_chord": "",
   "thread_memory": true,
-  "thread_memory_idle_minutes": 10
+  "thread_memory_idle_minutes": 10,
+  "quick_compose_hotkey_chord": "",
+  "phrasebook_save_book": "ESO chat"
 }

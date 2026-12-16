@@ -492,6 +492,19 @@ source.
   when Watch starts, by **New conversation** (banner and replies window) and
   after 10 idle minutes (Settings: **Remember recent chat**, **Forget
   after**).
+- **Quick compose (v1.90):** pick a `Ctrl+Shift+` letter under **Quick compose
+  hotkey** in Settings (blank = off; never O, P, R, T, Z, the Capture chord or
+  the Watch chord), or use **Quick compose** in the tray menu. A small bar
+  opens in the banner corner: type English, press **Enter**, and Plume copies
+  natural ESO French (your reply tone and style, ASCII emoticons, at most 350
+  characters, recent chat as context when thread memory is on), then closes
+  the bar and returns focus to the window you were in. **Esc** cancels. A
+  banner confirms with the French and its English check. It uses Claude (key
+  and privacy notice needed); if that is missing or fails, a notice appears
+  and the clipboard is not changed.
+- **+ Phrasebook (v1.90)** now saves straight into a saved book (default
+  **ESO chat**, name set in Settings, created if missing), so entries survive
+  Clear and exit. Phrasebook entries may be up to 350 characters.
 - **Raw OCR ▸** (after a capture): what Tesseract read, with any changed or
   dropped words highlighted.
 - **Suggest replies** (below the translation, a green button that Tab and

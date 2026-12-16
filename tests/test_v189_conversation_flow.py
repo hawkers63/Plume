@@ -521,9 +521,9 @@ class TestPhrasebookFromChat(unittest.TestCase):
         self.assertEqual(plume.phrasebook_entries_from_chat("", "")[0], [])
 
     def test_long_fields_are_shortened_at_a_word(self):
-        long_fr = " ".join("phrase{}".format(i) for i in range(30))
+        long_fr = " ".join("phrase{}".format(i) for i in range(100))
         entries, shortened = plume.phrasebook_entries_from_chat(
-            long_fr, "meaning " * 20)
+            long_fr, "meaning " * 80)
         self.assertTrue(shortened)
         source, note = entries[0]["source"], entries[0]["note"]
         self.assertLessEqual(len(source), plume.PHRASEBOOK_MAX_SOURCE_CHARS)
@@ -588,6 +588,7 @@ class TestAppWiringV189(unittest.TestCase):
             _new_http_cancel=lambda: None, _capture_post=lambda fn: fn(),
             _open_replies_from_quiet=mock.Mock(),
             _claude_privacy_ok=mock.Mock(return_value=True),
+            _refresh_phrasebook_dialog=mock.Mock(),
             _schedule_watch_tick=mock.Mock(), _stop_watch=mock.Mock(),
             _capture_end=mock.Mock(), after=mock.Mock(),
             after_cancel=mock.Mock(),
@@ -644,13 +645,20 @@ class TestAppWiringV189(unittest.TestCase):
         plume.PlumeApp._capture_quiet_reply_delivered(
             app, 1, "[Corwen] says: Tu viens ?", ("ok", _result()))
         kwargs = self._banner_kwargs(app)
-        note = kwargs["on_phrasebook"](1)
-        self.assertEqual(note, "Saved 2 to Phrasebook.")
-        self.assertEqual(app._phrasebook_entries, [
-            {"source": "Tu viens ?", "note": "Are you coming to the dungeon?"},
-            {"source": "J'arrive.", "note": "Coming."}])
-        dialog._refresh_list.assert_called_once()
-        self.assertEqual(kwargs["on_phrasebook"](1), "Already in Phrasebook.")
+        with mock.patch.object(plume, "save_config") as save:
+            note = kwargs["on_phrasebook"](1)
+            self.assertEqual(note, "Saved 2 to Phrasebook \u201cESO chat\u201d.")
+            # v1.90: straight into the saved book, not the working list.
+            self.assertEqual(app._phrasebook_entries, [])
+            book = app.config_data["phrasebooks"][0]
+            self.assertEqual(book["name"], "ESO chat")
+            self.assertEqual(book["entries"], [
+                {"source": "Tu viens ?", "note": "Are you coming to the dungeon?"},
+                {"source": "J'arrive.", "note": "Coming."}])
+            save.assert_called_once()
+            app._refresh_phrasebook_dialog.assert_called_once()
+            self.assertEqual(kwargs["on_phrasebook"](1), "Already in Phrasebook.")
+            save.assert_called_once()
         self.assertEqual(kwargs["on_new_conversation"](),
                          plume.THREAD_CLEARED_MESSAGE)
         self.assertEqual(len(app._thread), 0)

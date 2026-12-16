@@ -12,6 +12,16 @@ This file was started on 22 November 2026 from the git commit subjects on
 
 ## [Unreleased]
 
+## [1.90] - 2026-12-16
+
+- **Quick compose bar:** an optional global hotkey (`quick_compose_hotkey_chord`, blank/off by default; `Ctrl+Shift+<letter>`, never O, P, R, T or Z, nor the enabled Capture chord or the Watch chord) opens a compact, borderless, topmost one-line bar in the banner corner. Type English and press **Enter**: one Claude call writes natural ESO French (your reply tone and General reply style, ASCII emoticons only, ESO's 350-character limit, recent thread memory as context when allowed). The French is copied, added to thread memory and to Watch's own-reply guard, the bar closes and focus returns to the window that was in front (`GetForegroundWindow` / `SetForegroundWindow`, with a thread-input fallback). **Esc** cancels and restores focus; clicking away closes without taking focus back. A short non-focus-stealing banner confirms with the French and its English check. Needs the Claude privacy notice and a Claude key; otherwise (or if the call fails) a notice appears and the clipboard is left alone. Also in the tray menu (**Quick compose**).
+- **+ Phrasebook saves into a named book:** the banner and replies-window button now save straight into the saved Phrasebook book named in Settings (default **ESO chat**, created if missing, written atomically), so entries survive Clear and exit. If eight books already exist it keeps the old working-list behaviour. The manual Add in the Phrasebook window still edits the working list.
+- **Phrasebook entry limit 80 to 350 characters** (source and note) so a full ESO reply fits. Older books load unchanged; TSV, Markdown and Anki-style exports have no length cap; long entries wrap in the window (wrap width trimmed so they are not clipped).
+- **Thread memory** stays on by default (unchanged).
+- **Build:** `plume.spec` now stops with a clear error if `pystray` (or Pillow) cannot be imported at build time instead of silently skipping the tray, and names `pystray._win32` as a hidden import.
+- **Hotkey warnings name their setting:** for example "Watch toggle hotkey Ctrl+Shift+Q is already in use by another application. Choose another in Settings."
+- New config keys: `quick_compose_hotkey_chord` (blank), `phrasebook_save_book` ("ESO chat"). `APP_VERSION` 1.90. Tests: `tests/test_v190_quick_compose.py`.
+
 ## [1.89] - 2026-12-16
 
 - **Short-term thread memory:** the last 6 chat lines (their incoming French messages and the reply you copied or picked) are sent as `recent_conversation` context with quick replies, Watch replies and the 10-reply window, so follow-ups such as "Et toi ?" make sense and your earlier replies are not repeated. Each line is capped at 160 characters and the whole context at 900. In process memory only, never written to disk or history; cleared on exit, when Watch starts, by **New conversation** (banner and replies window) and after an idle gap (Settings, default 10 minutes). A Settings switch turns it off, and it is used only after the Claude privacy notice is accepted.

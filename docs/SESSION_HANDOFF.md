@@ -10,6 +10,19 @@ and Codex CLI. Update it at the end of every session.
 
 ---
 
+## 2026-12-16 (Europe/London) — Claude Code (claude-sonnet-5-5), v1.90
+
+- **Brief:** v1.90 Quick-compose bar and Phrasebook follow-ups (pasted brief, from notes_035 2A). Commit locally on `main` only; no push, tag or release. Out of scope: v1.91 coloured chat channels and whisper filter. Decisions from Mark: + Phrasebook saves into a named book (default "ESO chat"); Phrasebook limit 80 to 350; thread memory stays on.
+- **Done:** (1) Quick compose: `quick_compose_hotkey_chord` (blank = off; `coerce_quick_compose_chord` = Watch picker rules; refused if it equals the enabled Capture chord or the Watch chord, on load and in sync), `QuickComposeHotkey` (id 5), `QuickComposeBar` (borderless, topmost, one line, banner corner, takes focus), foreground helpers (`get_foreground_window`, `set_foreground_window` with AttachThreadInput fallback, `window_centre`, `top_level_hwnd`; private user32 binding). `quick_compose()` is one Claude call (reply tone, General reply style, ASCII emoticons, 350 characters, `_thread` context); `parse_quick_compose_result`. Flow: hotkey or tray **Quick compose** records the foreground window, opens the bar; Enter locks it ("Translating..."), the worker calls Claude, then copy, thread memory (`ConversationThread.note(replace_reply=False)` so two sent lines both stay), Watch guard, close, restore focus, confirmation on the banner (French + English check). Esc cancels (a late result is dropped); clicking away closes without stealing focus back. No `privacy_ack` or no key: notice banner, no bar; failure: notice, clipboard unchanged. Settings row: Quick compose hotkey + "+ Phrasebook book". (2) `_save_chat_to_phrasebook` now saves into the named book (`save_to_named_phrasebook`, `save_config` atomic; open Phrasebook window refreshed); eight books already: old working-list behaviour with a note. (3) `PHRASEBOOK_MAX_SOURCE_CHARS` / `_NOTE_` = 350; exports have no cap; dialog label wrap 340 to 310 (long lines were clipped). (4) Thread memory default unchanged and tested. (a) `plume.spec` raises `SystemExit` if pystray/Pillow cannot be imported; `pystray._win32` hidden import; test execs the guard. (b) `hotkey_in_use_message(setting, chord, can_choose_another)`; each hotkey class carries `setting_name`; Watch clash text now "Watch toggle hotkey ... Choose another in Settings."
+- **Tests:** 1255 to 1316, all OK (`tests/test_v190_quick_compose.py`, 61 tests; v1.89 tests updated for the 350 limit and the named book; `test_app_version` 1.90).
+- **Checked live (Tk, Windows 11, throwaway config, generated key events, Claude call stubbed):** 103/103 checks: bar opens in all four corners inside the work area, takes keyboard focus, accepts typing, locks while translating; on Enter the bar closes, the clipboard holds the French, focus returns to a stand-in foreground window and the confirmation banner never takes it (NOACTIVATE set, inside the work area); on Esc focus returns and the clipboard is unchanged; failure path leaves the clipboard alone; click-away closes without refocusing; tray entry opens the bar; a 350-character Phrasebook entry saved to "ESO chat", reloaded intact from the config and rendered wrapped (screenshot checked).
+- **Not checked:** live Claude (French quality, whether it keeps within 350), a real ESO session in Windowed Fullscreen (whether SetForegroundWindow takes focus from the game, and whether it returns to it), a real hotkey press and a real "already in use" clash, real keyboard typing, a second monitor or other DPI scaling, a rebuilt `Plume.exe` (not rebuilt; `dist\Plume.exe` untouched).
+- **Questions for Mark:** none blocking. The bar stays open (locked, "Translating...") until Claude answers so the clipboard is ready the moment it closes; say if you would rather it closed at once and copied later.
+- **Files:** plume.py, plume.spec, plume_config.example.json, tests/test_v190_quick_compose.py (new), tests/test_translator_logic.py, tests/test_v189_conversation_flow.py, CHANGELOG.md, README.md, ROADMAP.md, docs/SESSION_HANDOFF.md. Local only: docs/SESSION_HANDOFF_ARCHIVE.md (v1.85 entry moved there).
+- **Branch:** `main`, one local commit, not pushed or tagged.
+
+---
+
 ## 2026-12-16 (Europe/London) — Claude Code (claude-opus-5-5), v1.89
 
 - **Brief:** v1.89 Conversation flow (pasted brief, from notes_035 2A/2C): short-term thread memory, three banner reply choices from one Claude call, shorthand gloss, + Phrasebook; strict, backwards-tolerant contract. Commit locally on `main` only; no push, tag or release. Out of scope: v1.90 quick-compose bar, v1.91 coloured channels and whisper filter.
@@ -56,17 +69,5 @@ and Codex CLI. Update it at the end of every session.
 - **Not checked:** live ESO Windowed Fullscreen session, live Claude single-reply quality/latency, frozen `Plume.exe` rebuild, Stage 2 periodic 10-second background watcher (deferred to v1.87).
 - **Files:** plume.py, plume_config.example.json, tests/test_v186_quick_reply_banner.py (new), tests/test_translator_logic.py, README.md, CHANGELOG.md, docs/SESSION_HANDOFF.md. Local only: docs/SESSION_HANDOFF_ARCHIVE.md (v1.81 entry moved there). Committed on `main`; not pushed or tagged.
 - **Next:** Mark to test quiet same-area capture + banner in live ESO, approve push, and decide when to proceed with Stage 2 (v1.87 10-second Watch mode).
-
----
-
-## 2026-12-15 (Europe/London) — Claude Code (claude-sonnet-5-5), v1.85
-
-- **Brief:** Ten replies, quick pick and copy (Eve, pasted into the session; no written brief was in this file).
-- **Done:** REPLY_COUNT 10 (prompt asks for clearly different length/intent/register, warning, Settings label, docs). Replies window: numbered rows in the existing scrolling body, selection highlight, Up/Down, 1-9/0, Ctrl+C (French only, "Copied" status), Enter = Edit, Esc, click-to-select, hint line. Reply buttons green via `style_reply_button` (one named colour set, muted disabled state). `make_keyboard_activatable` gives Suggest replies / Suggest again Tab focus and Enter/Space. Shortcuts help extended. No main-window Ctrl+C binding added.
-- **Tests:** 1091 to 1110, all OK, nothing live. New `tests/test_v185_ten_replies.py`; v1.84 tests updated for ten.
-- **Checked by hand:** a real Tk replies window at 520x380 (its minimum) with ten rows: scrolls, selected row highlighted, generated key events 0, Up, 3, Ctrl+C, Enter, Esc all behaved (clipboard got the French only). Dark theme only.
-- **Not checked:** light theme visually; a full-app launch with a real Tab/Space press on the main button; live Claude returning ten replies (quality, 350-char breaches); frozen Plume.exe build (not rebuilt).
-- **Questions for Mark:** none blocking. Number labels are the same green as the buttons; say if you want them neutral.
-- **Files:** plume.py, tests/test_v185_ten_replies.py, tests/test_v184_capture_replies.py, README.md, CHANGELOG.md, ROADMAP.md, docs/SESSION_HANDOFF.md. Committed on main; not pushed or tagged.
 
 ---

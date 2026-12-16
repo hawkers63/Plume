@@ -23,16 +23,20 @@ icon_datas = [
     (os.path.join("icon", "icon-96.png"), "icon"),
 ]
 
-# Tray support (v1.16) is optional at runtime; only bundle it if it is
-# actually installed at freeze time, so building without it still works.
-hiddenimports = ["customtkinter"]
+# Tray support (v1.16) must be bundled: a build without pystray would
+# silently ship an exe with no tray icon (v1.90), so stop with a clear error
+# instead. pystray picks its Windows backend at run time, so PyInstaller
+# cannot see pystray._win32 on its own and it is named explicitly.
 try:
     import pystray  # noqa: F401
     import PIL  # noqa: F401
+except ImportError as exc:
+    raise SystemExit(
+        "plume.spec: pystray and Pillow must be installed to build Plume "
+        "(pip install pystray pillow). Import failed: {}".format(exc)
+    )
 
-    hiddenimports += ["pystray", "PIL"]
-except ImportError:
-    pass
+hiddenimports = ["customtkinter", "pystray", "pystray._win32", "PIL"]
 
 a = Analysis(
     ["plume.py"],
