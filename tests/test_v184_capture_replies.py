@@ -394,7 +394,8 @@ class TestReplyCopyAndEdit(unittest.TestCase):
     @unittest.skipUnless(getattr(plume, "RepliesDialog", None), "GUI not available")
     def test_copy_button_puts_french_only_on_the_clipboard(self):
         clipboard = []
-        app = types.SimpleNamespace(_copy=clipboard.append)
+        app = types.SimpleNamespace(_copy=clipboard.append,
+                                    _remember_turn=lambda **_kw: None)
         fake = types.SimpleNamespace(_app=app, status=mock.Mock())
         plume.RepliesDialog._copy(fake, self.REPLY)
         self.assertEqual(clipboard, ["Avec plaisir !"])
@@ -404,7 +405,7 @@ class TestReplyCopyAndEdit(unittest.TestCase):
     def test_edit_hands_the_french_to_the_input_box(self):
         edited = []
         fake = types.SimpleNamespace(_app=types.SimpleNamespace(
-            _edit_reply=edited.append))
+            _edit_reply=edited.append, _remember_turn=lambda **_kw: None))
         plume.RepliesDialog._edit(fake, self.REPLY)
         self.assertEqual(edited, ["Avec plaisir !"])
 

@@ -476,6 +476,22 @@ source.
   about 2 seconds after the pointer leaves); it never takes focus. **Banner
   corner** in Settings: Bottom-right (default), Top-right, Top-centre or
   Bottom-centre, kept inside the work area of the monitor holding your chat.
+- **Conversation flow (v1.89):** the banner offers **three reply choices**
+  from the same single Claude call, labelled by style (for example
+  Friendly / Brief / Busy; the first follows your reply tone). Choice 1 is
+  copied as before; the small **1**, **2**, **3** buttons (or a click on a
+  reply) copy another without taking focus from the game. When the message
+  uses chat shorthand, one discreet line explains it, such as
+  "tkt = t'inquiète (don't worry)": a built-in dictionary first, Claude only
+  for anything else. **+ Phrasebook** (banner and replies window) saves the
+  message and the chosen reply with their English meanings to the working
+  Phrasebook, ready for its TSV/Anki export. Plume also keeps a short-term
+  **thread memory** (the last 6 lines: their messages and the replies you
+  copied or picked) and sends it along so answers to "Et toi ?" make sense
+  and replies do not repeat. It lives in memory only and is cleared on exit,
+  when Watch starts, by **New conversation** (banner and replies window) and
+  after 10 idle minutes (Settings: **Remember recent chat**, **Forget
+  after**).
 - **Raw OCR ▸** (after a capture): what Tesseract read, with any changed or
   dropped words highlighted.
 - **Suggest replies** (below the translation, a green button that Tab and
@@ -502,9 +518,9 @@ letter. Two further opt-in Settings switches make in-game replies hands-free:
 - **Quiet auto-reply:** keeps Plume in the background (without stealing focus
   from ESO in Windowed Fullscreen or Windowed mode), checks locally whether
   the captured text looks like French, asks Claude for a concise English
-  meaning plus one ready-to-send French reply using your **Default reply
-  tone** and optional **General reply style**, copies the French reply to the
-  clipboard, and shows a non-focus-stealing on-screen banner for 10 seconds
+  meaning plus three ready-to-send French replies (the first in your
+  **Default reply tone**, all following your optional **General reply
+  style**), copies the first to the clipboard, and shows a non-focus-stealing on-screen banner for 10 seconds
   (configurable 3–30 s) with a **10 replies** button if you want alternatives.
   Non-French lines show a brief notice and leave your clipboard untouched.
 
@@ -521,7 +537,9 @@ refused and the reading is used as it was.
 in memory and are dropped when the capture ends or you Clear. Only if you
 turn on the debug option in Settings is each captured crop kept, under
 `notes\ocr_samples\captures` (git-ignored). Suggested replies are never
-stored, and the remembered area is just four numbers in your config.
+stored, and the remembered area is just four numbers in your config. The
+thread memory (v1.89) is never written anywhere: it is in memory only and
+goes when Plume closes.
 
 ---
 
@@ -578,6 +596,11 @@ via `/api/tags`.
 - API keys are stored only if you deliberately enter them; otherwise Plume
   prefers `ANTHROPIC_API_KEY` for Claude. Settings shows stored keys **masked**.
 - Plume does **not** log source messages, translated messages, headers or keys.
+- **Thread memory** (v1.89, on by default, Settings switch): the last few chat
+  lines are sent to Claude again as context for reply suggestions, only after
+  the Claude privacy notice is accepted. They are held in memory only, never
+  written to the config or history files, and are cleared on exit, when Watch
+  starts, by New conversation and after the idle gap.
 - Local history is **off** by default. When enabled, it is stored only on this
   device in `plume_history.json`.
 - The status line, window title and error messages never contain your phrase.

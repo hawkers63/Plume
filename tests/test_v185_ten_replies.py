@@ -109,7 +109,8 @@ def make_dialog(n=10):
     d.status = mock.Mock()
     d.destroy = mock.Mock()
     clip, edited = [], []
-    d._app = types.SimpleNamespace(_copy=clip.append, _edit_reply=edited.append)
+    d._app = types.SimpleNamespace(_copy=clip.append, _edit_reply=edited.append,
+                                   _remember_turn=lambda **_kw: None)
     d.clip, d.edited = clip, edited
     for name in ("_select", "_move", "_copy", "_edit", "_copy_selected",
                  "_edit_selected"):

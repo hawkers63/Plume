@@ -293,7 +293,10 @@ class TestWatchLifecycleV187(unittest.TestCase):
             _open_replies_from_quiet=mock.Mock(),
             after=mock.Mock(return_value="after#watch"),
             after_cancel=mock.Mock(),
+            _remember_turn=mock.Mock(),
         )
+        app._show_quick_replies = types.MethodType(
+            plume.PlumeApp._show_quick_replies, app)
         return app
 
     def test_tick_respects_banner_cooldown_and_window_overlap(self):

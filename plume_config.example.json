@@ -54,5 +54,7 @@
   "capture_watch_max_replies": 20,
   "capture_watch_idle_minutes": 30,
   "capture_watch_chime": false,
-  "capture_watch_hotkey_chord": ""
+  "capture_watch_hotkey_chord": "",
+  "thread_memory": true,
+  "thread_memory_idle_minutes": 10
 }

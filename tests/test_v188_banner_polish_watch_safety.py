@@ -21,7 +21,8 @@ GUI = unittest.skipUnless(plume.GUI_AVAILABLE, "needs the app classes")
 
 class TestConfigV188(unittest.TestCase):
     def test_version(self):
-        self.assertEqual(plume.APP_VERSION, "1.88")
+        version = tuple(int(p) for p in plume.APP_VERSION.split("."))
+        self.assertGreaterEqual(version, (1, 88))
 
     def test_defaults_are_safe(self):
         d = plume.DEFAULT_CONFIG
@@ -212,9 +213,11 @@ class TestWatchFuseWiringV188(unittest.TestCase):
             _copy=mock.Mock(),
             _open_replies_from_quiet=mock.Mock(),
             after=mock.Mock(), after_cancel=mock.Mock(),
+            _remember_turn=mock.Mock(),
         )
         for name in ("_watch_fuse_reason", "_watch_fuse_blown",
-                     "_watch_state_text", "_stop_watch"):
+                     "_watch_state_text", "_stop_watch",
+                     "_show_quick_replies"):
             setattr(app, name, types.MethodType(
                 getattr(plume.PlumeApp, name), app))
         return app

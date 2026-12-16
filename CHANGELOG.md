@@ -12,6 +12,15 @@ This file was started on 22 November 2026 from the git commit subjects on
 
 ## [Unreleased]
 
+## [1.89] - 2026-12-16
+
+- **Short-term thread memory:** the last 6 chat lines (their incoming French messages and the reply you copied or picked) are sent as `recent_conversation` context with quick replies, Watch replies and the 10-reply window, so follow-ups such as "Et toi ?" make sense and your earlier replies are not repeated. Each line is capped at 160 characters and the whole context at 900. In process memory only, never written to disk or history; cleared on exit, when Watch starts, by **New conversation** (banner and replies window) and after an idle gap (Settings, default 10 minutes). A Settings switch turns it off, and it is used only after the Claude privacy notice is accepted.
+- **Three banner reply choices from one Claude call:** labelled styles that follow your reply tone (for example Friendly / Brief / Busy). Choice 1 is copied automatically as before; the small **1**, **2**, **3** buttons (or a click on a reply) copy another with one click, and Watch's self-reply guard and the thread follow the pick. All three use ASCII emoticons only and fit ESO's 350-character limit. The banner still never takes focus (`WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST`) and keeps the hover pause, corner setting and **10 replies**; its countdown label now has a fixed width so "paused" never squeezes the header.
+- **Shorthand gloss:** a discreet one-line gloss on the banner, such as "tkt = t'inquiète (don't worry)", when the message uses French chat shorthand. A built-in dictionary (tkt, mdr, dsl, bcp, jsp, dj, à+ and about 40 more) is checked locally first; Claude glosses only other items, in the same call, and only terms that really appear in the message are shown. No line when there is nothing to gloss.
+- **+ Phrasebook:** on the banner and in the replies window, saves the incoming phrase (sender label dropped) and the chosen reply, each with its English meaning, to the working Phrasebook (and so its TSV export for Anki). The confirmation appears where you clicked; the banner never takes focus.
+- **Response contract:** the quick-reply JSON now carries `replies` (up to three) and `gloss`; parsing is strict (sender labels, duplicates and over-long text handled per choice) and still accepts the v1.86 single-reply shape. Copying a reply in the 10-reply window also updates Watch's self-reply guard.
+- New config keys: `thread_memory` (on), `thread_memory_idle_minutes` (10, `0` = never). `APP_VERSION` 1.89. Tests: `tests/test_v189_conversation_flow.py`.
+
 ## [1.88] - 2026-12-16
 
 - **Reply-number labels:** in the 10-reply window only the selected row's number is green; the others are a calm neutral grey (`gray60` dark, `gray40` light). The green border/tint and green buttons are unchanged.

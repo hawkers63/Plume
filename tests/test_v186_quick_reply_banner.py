@@ -280,7 +280,10 @@ class TestQuietCaptureFlowV186(unittest.TestCase):
             _open_replies_from_quiet=mock.Mock(),
             _claude_privacy_ok=mock.Mock(),
             advisory=mock.Mock(),
+            _remember_turn=mock.Mock(),
         )
+        app._show_quick_replies = types.MethodType(
+            plume.PlumeApp._show_quick_replies, app)
         app._capture_end = lambda **kw: plume.PlumeApp._capture_end(app, **kw)
         app._capture_quiet_reply_delivered = (
             lambda cid, fr, p: plume.PlumeApp._capture_quiet_reply_delivered(

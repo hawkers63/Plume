@@ -11,7 +11,7 @@ protection; changes reviewed and pushed manually per `AGENTS.md` (no auto-push).
 
 ---
 
-**Current version:** `v1.88` (Banner polish and Watch safety). `v1.87` (ESO-safe ASCII emoticons and opt-in Watch chat), `v1.86` (Same-area capture hotkey, quiet auto-reply and banner), `v1.85` (Ten replies, quick pick and copy), `v1.84` (Capture fixes and five ready-to-send replies), `v1.83` (ESO chat capture to translation) and `v1.82` (OCR proof of concept) are pushed and tagged, as are `v1.81` (Reliability follow-ups) and `v1.80` (Bug-hunt fixes from notes_032). Every release from notes_031 is now built (audited against `plume.py` v1.73).
+**Current version:** `v1.89` (Conversation flow: thread memory, three banner reply choices, shorthand gloss and + Phrasebook). `v1.88` (Banner polish and Watch safety), `v1.87` (ESO-safe ASCII emoticons and opt-in Watch chat), `v1.86` (Same-area capture hotkey, quiet auto-reply and banner), `v1.85` (Ten replies, quick pick and copy), `v1.84` (Capture fixes and five ready-to-send replies), `v1.83` (ESO chat capture to translation) and `v1.82` (OCR proof of concept) are pushed and tagged, as are `v1.81` (Reliability follow-ups) and `v1.80` (Bug-hunt fixes from notes_032). Every release from notes_031 is now built (audited against `plume.py` v1.73).
 
 > **Archive:** Full release specs (`v1.1` through `v1.72`; the v1.73 section stays below in this file) and sequencing notes live verbatim in [`ROADMAP_ARCHIVE.md`](ROADMAP_ARCHIVE.md).
 
@@ -66,10 +66,14 @@ not drop-ins; each release below lists the corrections they need.
   hue windows per channel; adds a whisper / mention-only Watch filter.
 - **v1.90 — Quick-compose mini-bar (queued).** English to ESO-suited French from a
   global hotkey.
-- **v1.89 — Thread memory and banner choices (queued).** Last 4-6 turns kept in memory for
-  Watch and Suggested replies; three banner reply choices; inline shorthand gloss
-  (tkt, mdr, dsl…); one-click **+ Phrasebook** button.
-- **v1.88 — Banner polish and Watch safety.** *Built (local commit).* Neutral grey
+- **v1.89 — Conversation flow.** *Built.* Last 6 chat lines (theirs and the reply you
+  copied or picked) kept in memory only and sent as context with quick, Watch and
+  10-reply suggestions (cleared on exit, Watch start, **New conversation** and after
+  10 idle minutes; Settings switch). Three labelled banner choices from one Claude
+  call (1 auto-copied; 1, 2, 3 copy with one click); one-line shorthand gloss (built-in
+  dictionary first, Claude only for the rest); **+ Phrasebook** on the banner and in
+  the replies window.
+- **v1.88 — Banner polish and Watch safety.** *Built.* Neutral grey
   unselected reply numbers; banner hover pause (resumes ~2 s after leaving, never
   takes focus); Banner corner setting; Watch fuse (20 replies / 30 idle minutes,
   0 = off) with live counter; optional chime and optional Watch hotkey (both off).
