@@ -437,8 +437,8 @@ Keyboard and mouse highlights:
 
 Capture chat reads a message from the Elder Scrolls Online chat window with
 Tesseract OCR, translates it French → English and, if you ask, suggests ten
-ready-to-send French replies. It is entirely manual: nothing watches the
-screen.
+ready-to-send French replies. It is manual by default (nothing watches the
+screen unless you switch **Watch** on for the current session).
 
 **Install Tesseract (with French data).** Plume does not ship Tesseract.
 Install the Windows build from UB Mannheim (search for "Tesseract at UB
@@ -454,8 +454,18 @@ source.
 - **Capture chat**: Plume steps aside, takes one still picture of the whole
   screen and shows it dimmed, so chat cannot scroll or fade while you drag a
   box around the message. Enter reuses the last area; Esc or a right-click
-  cancels (so does two minutes of inactivity).
+  cancels (so does two minutes of inactivity). This is always available
+  whenever you want to draw a new capture area.
 - **Same area**: grabs the remembered area straight away, from a fresh still.
+- **Watch** / **Stop watch**: optional per-session background monitor that
+  checks the remembered chat area at a configurable interval (**10 seconds**
+  to **10 minutes**, defaulting to **10 minutes** in Settings) and triggers
+  the quiet auto-reply banner whenever a *new* French message arrives. Watch
+  always starts **off** when Plume opens so it never spends tokens
+  unexpectedly, skips OCR when the text mask has not changed (ignoring camera
+  movement behind ESO's transparent chat box), deduplicates lines already on
+  screen, ignores unsent `Say:` input-bar lines and your own replies/name,
+  and can be switched off at any time from the heading button or tray menu.
 - **Raw OCR ▸** (after a capture): what Tesseract read, with any changed or
   dropped words highlighted.
 - **Suggest replies** (below the translation, a green button that Tab and
@@ -465,7 +475,9 @@ source.
   English → French check. **Quick pick:** one reply is always selected; Up and
   Down move, 1-9 and 0 (reply 10) jump, **Ctrl+C** copies the selected
   French only, Enter edits, Esc closes. Pick a tone (friendly, brief, helpful, polite
-  decline, humorous) to reshape them. Replies are held to ESO's chat limit
+  decline, humorous) to reshape them. Replies use plain ASCII text emoticons
+  (`:)`, `:p`, `xD`, `;)`) rather than Unicode emoji (which ESO renders as
+  blank boxes), and are held to ESO's chat limit
   of about 350 characters and trimmed to whole words, with a warning, if
   longer. A Settings option runs this automatically after every capture
   (off by default).

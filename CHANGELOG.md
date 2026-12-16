@@ -12,6 +12,15 @@ This file was started on 22 November 2026 from the git commit subjects on
 
 ## [Unreleased]
 
+## [1.87] - 2026-12-16
+
+- **ESO-safe ASCII text emoticons in replies:** Suggested replies (both the 10-reply picker and quiet auto-reply) now instruct Claude to use plain ASCII text emoticons (`:)`, `:D`, `;)`, `:p`, `xD`) instead of Unicode graphical emoji, and `normalise_chat_emoticons` deterministically converts any stray Unicode smileys into ASCII emoticons while removing untranslatable pictographs so ESO never displays blank square boxes.
+- **Opt-in background Watch chat monitor:** Added a per-session **Watch** / **Stop watch** toggle button in the Translation heading (and **Toggle chat watch** in the tray menu) that always starts **off** on launch so background monitoring never spends tokens unexpectedly.
+  - Configurable **Watch chat interval** in Settings (`10 seconds`, `30 seconds`, `1 minute`, `2 minutes`, `5 minutes`, `10 minutes`; defaults to **10 minutes**) and optional **Ignore my own name** setting.
+  - Fast HSV **text-mask change gate** (`plume_ocr.text_mask_signature`, `mask_signature_changed`, `capture_and_read_if_changed`) skips Tesseract completely when chat is unchanged or faded out, ignoring 3D camera motion behind ESO's semi-transparent chat box.
+  - Message splitting, fuzzy deduplication (`select_new_watch_message`), unsent `Say:` input-bar skipping, self-sender / last-copied-reply filtering, and banner clipboard-cooldown protection ensure only genuinely new French messages trigger a reply and the 10-second non-focus-stealing banner.
+- New config keys: `capture_watch_interval_seconds` (`600`) and `capture_watch_ignore_sender` (`""`). `APP_VERSION` 1.87. Tests: `tests/test_v187_watch_and_emoticons.py`.
+
 ## [1.86] - 2026-12-16
 
 - **Direct same-area capture hotkey (opt-in):** a new Settings switch lets the system-wide capture chord (`Ctrl+Shift+O` by default) reuse the remembered chat area straight away instead of opening the drag overlay (falling back to the overlay only when no area is saved yet).

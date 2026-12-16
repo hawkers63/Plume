@@ -47,5 +47,7 @@
   "capture_hotkey_same_area": false,
   "capture_quiet_reply": false,
   "reply_instruction": "",
-  "capture_banner_seconds": 10
+  "capture_banner_seconds": 10,
+  "capture_watch_interval_seconds": 600,
+  "capture_watch_ignore_sender": ""
 }

@@ -318,6 +318,82 @@ def capture_and_read(bbox, tesseract_path, timeout=OCR_TIMEOUT, debug_dir=None,
                           seconds=clock() - started, saved_path=saved)
 
 
+# --- Background watch text-mask change gate (v1.87) ------------------------
+
+WATCH_SIGNATURE_GRID = (48, 24)
+WATCH_MIN_TEXT_CELLS = 2
+WATCH_DIFF_THRESHOLD = 0.015
+WATCH_MIN_PIXEL_DELTA = 20
+
+
+def text_mask_signature(img, grid=WATCH_SIGNATURE_GRID):
+    """Compact signature of isolated chat-text pixels: (bytes, fg_cell_count).
+
+    Uses the HSV colour key (black text on white) rather than raw RGB pixels
+    so moving 3D scenery behind ESO's semi-transparent chat box does not
+    trigger OCR.
+    """
+    mask = _poc.colour_key(img)
+    small = mask.resize(tuple(grid))
+    raw = small.tobytes()
+    fg_cells = sum(1 for px in raw if px < 250)
+    return raw, fg_cells
+
+
+def mask_signature_changed(previous, current,
+                           threshold=WATCH_DIFF_THRESHOLD,
+                           min_delta=WATCH_MIN_PIXEL_DELTA,
+                           min_text_cells=WATCH_MIN_TEXT_CELLS) -> bool:
+    """True when *current* holds text and differs meaningfully from *previous*.
+
+    Blank / faded-out frames (fg_cells < *min_text_cells*) return False so
+    Tesseract is skipped when chat has faded away.
+    """
+    if current is None:
+        return False
+    curr_bytes, curr_fg = current
+    if not curr_bytes or curr_fg < min_text_cells:
+        return False
+    if previous is None:
+        return True
+    prev_bytes, _ = previous
+    if not prev_bytes or len(prev_bytes) != len(curr_bytes):
+        return True
+    changed = sum(
+        1 for a, b in zip(prev_bytes, curr_bytes) if abs(a - b) >= min_delta
+    )
+    return (changed / len(curr_bytes)) >= threshold
+
+
+def capture_and_read_if_changed(bbox, tesseract_path, previous_sig=None,
+                                timeout=OCR_TIMEOUT, debug_dir=None,
+                                grab=None, runner=None,
+                                clock=time.perf_counter, now=None,
+                                signature_fn=None):
+    """Grab *bbox*, check its text-mask signature, and run OCR only if changed.
+
+    Returns (signature, CaptureReading_or_None). Meant for a Watch-mode worker
+    thread; raises CaptureError on grab or OCR failure.
+    """
+    started = clock()
+    img = grab_area(bbox, grab)
+    sig = (
+        signature_fn(img) if callable(signature_fn)
+        else text_mask_signature(img)
+    )
+    if not mask_signature_changed(previous_sig, sig):
+        return sig, None
+    saved = save_debug_capture(img, debug_dir, now) if debug_dir else ""
+    reading = read_image(img, tesseract_path, timeout, runner)
+    return sig, CaptureReading(
+        raw_text=reading.text,
+        text=tidy_reading(reading.text),
+        mean_conf=reading.mean_conf,
+        seconds=clock() - started,
+        saved_path=saved,
+    )
+
+
 # ---------------------------------------------------------------------------
 # 5. Tidying a reading
 # ---------------------------------------------------------------------------
