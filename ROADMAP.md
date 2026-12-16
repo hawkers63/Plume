@@ -11,7 +11,7 @@ protection; changes reviewed and pushed manually per `AGENTS.md` (no auto-push).
 
 ---
 
-**Current version:** `v1.85` (Ten replies, quick pick and copy; built, awaiting push). `v1.84` (Capture fixes and five ready-to-send replies; committed, awaiting push), `v1.83` (ESO chat capture to translation) and `v1.82` (OCR proof of concept) are pushed and tagged, as are `v1.81` (Reliability follow-ups) and `v1.80` (Bug-hunt fixes from notes_032). Every release from notes_031 is now built (audited against `plume.py` v1.73).
+**Current version:** `v1.87` (ESO-safe ASCII emoticons and opt-in Watch chat). `v1.86` (Same-area capture hotkey, quiet auto-reply and banner), `v1.85` (Ten replies, quick pick and copy), `v1.84` (Capture fixes and five ready-to-send replies), `v1.83` (ESO chat capture to translation) and `v1.82` (OCR proof of concept) are pushed and tagged, as are `v1.81` (Reliability follow-ups) and `v1.80` (Bug-hunt fixes from notes_032). Every release from notes_031 is now built (audited against `plume.py` v1.73).
 
 > **Archive:** Full release specs (`v1.1` through `v1.72`; the v1.73 section stays below in this file) and sequencing notes live verbatim in [`ROADMAP_ARCHIVE.md`](ROADMAP_ARCHIVE.md).
 
@@ -62,6 +62,18 @@ not drop-ins; each release below lists the corrections they need.
   goes in `build_speech_wav_bytes`, not there. Update `speech_rate_note` (v1.72) so the
   pitch caveat disappears when preservation is on.
 
+- **v1.87 — ESO-safe ASCII emoticons and opt-in Watch chat.** *Built.* Reply prompts ask
+  for ASCII emoticons; `normalise_chat_emoticons()` converts stray Unicode smileys and
+  drops pictographs ESO cannot show. Watch / Stop watch beside Same area and in the
+  tray (always off at launch), interval 10 s to 10 min (default 10 s), optional
+  Ignore my own name; HSV text-mask check skips Tesseract and Claude when nothing
+  changed. **Still out of scope:** a timed live ESO Watch cycle and coloured chat
+  channels (`CHAT_HUE_WINDOWS` covers white `/say` only).
+- **v1.86 — Same-area capture hotkey, quiet auto-reply and banner.** *Built.* Optional
+  direct same-area capture on the hotkey; local `looks_like_french` check; one-call
+  `suggest_quick_reply` (meaning, French reply, English check, 350-character limit);
+  non-focus-stealing `QuickReplyBanner` (default 10 s); Default reply tone and General
+  reply style settings.
 - **v1.85 — Ten replies, quick pick and copy.** *Built.* Ten suggested replies in a
   scrolling list, green reply buttons, Up/Down/1-9/0 selection, Ctrl+C copies the
   selected French, Enter edits, Esc closes; keyboard-reachable Suggest replies.
