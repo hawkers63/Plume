@@ -603,7 +603,8 @@ Optional: **"Stream main translation as it arrives (opt-in)"** (v1.98,
 Settings, off by default) streams Claude (SSE) and Ollama (NDJSON) main
 translations over standard-library `urllib`, showing a live preview of the
 main translation while keeping strict final JSON validation on delivery and
-allowing fast mid-generation cancellation via **Clear**.
+allowing fast mid-generation cancellation via **Cancel** / **Esc** (v1.99,
+keeping your draft intact) or **Clear**.
 
 ### Ollama (local, privacy-first)
 

@@ -704,7 +704,7 @@ class TestBarCountdown(unittest.TestCase):
 
 class TestVersion(unittest.TestCase):
     def test_app_version(self):
-        self.assertEqual(plume.APP_VERSION, "1.98")
+        self.assertEqual(plume.APP_VERSION, "1.99")
 
 
 if __name__ == "__main__":

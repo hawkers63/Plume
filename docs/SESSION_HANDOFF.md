@@ -10,6 +10,20 @@ and Codex CLI. Update it at the end of every session.
 
 ---
 
+## 2026-12-17 (Europe/London) — Antigravity, v1.99
+
+- **Brief:** Tagged and published `v1.98` on GitHub (`Plume v1.98`, without rebuilding `dist\Plume.exe`), then implemented `v1.99` Streaming cancel, zone `+ @Name` addressing and release pipeline fix (from `notes/01_Active/notes_037.txt`). Commit locally on `main`; no push, tag or release until Mark approves.
+- **Done:** (1) Non-destructive translation cancel: `self._translating_active`, `self.cancel_translate_btn` sharing `translate_btn`'s grid slot `(0, 2)` (zero extra width/height at 1000×600 while keeping `translate_btn` disabled so all five existing busy-state guards stay intact), `<Escape>` binding on the main window, and `_cancel_active_translation()` bumping `_request_id`, signalling `_new_http_cancel()` (closing active v1.98 streams immediately), restoring any partial streaming preview via `_restore_stream_preview_if_needed()`, leaving `input_box` and `situation_entry` untouched, and setting status to `"Translation cancelled."`. Added `Esc` entry to `KEYBOARD_SHORTCUTS` and raised `ShortcutsDialog` height to `460x390`. (2) Opt-in copy-time zone `+ @Name` addressing: new config key `capture_zone_address_sender` (`False` default in `DEFAULT_CONFIG`, coerced via `_coerce_bool` in `load_config()`, mirrored in `plume_config.example.json`, exposed in `SettingsDialog` under Chat capture); pure helpers `sanitise_chat_sender()` (rejects control characters/newlines/OCR noise/over-long tokens), `chat_sender_of()`, and `format_zone_addressed_reply()` (zone/group/guild/officer only, copy-time only, double-prefix guard, whole-word trim within ESO's 350-character limit). `QuickComposeBar` gains a session-only `@Name` / `+ @Name` toggle pill when replying to a parsed sender in a non-say channel; `_show_quick_replies`, `_quick_reply_pick`, and `_compose_delivered` apply copy-time addressing while keeping Phrasebook and thread memory un-prefixed. (3) Release-exe CI fix: added `python-docx` to `.github/workflows/build-exe.yml` line 32 so published GitHub releases build and attach a `.docx`-enabled `Plume.exe` cleanly. `APP_VERSION` bumped to `"1.99"`.
+- **Tests:** 1,815 to 1,831, all OK (`tests/test_v199_cancel_and_zone_addressing.py`, 16 new tests; older version assertions updated to `"1.99"`).
+- **Checked live (Tk mainloop, scratch config, infinite stubbed SSE stream):** started streaming translation -> verified `cancel_translate_btn` mapped -> cancelled -> verified draft preserved in `input_box`, stream closed immediately, `translate_btn` restored, `primary_text` restored; verified `QuickComposeBar` `@Name` pill toggles cleanly and `SettingsDialog` loads `zone_address_sender_var`. Real `C:\Plume\plume_config.json` mtime verified unchanged (`2026-12-16 23:26:48`).
+- **Not checked:** live ESO zone-chat session with `@Sender` enabled, visual screenshot of `ShortcutsDialog` at `460x390`, or a GitHub Actions `build-exe.yml` run (will run automatically when `v1.99` is released).
+- **Known limitations:** `@Name` addressing only activates for `zone`, `group`, `guild`, and `officer` channels when a clean alphanumeric sender handle was parsed from OCR (say/yell and garbled sender tokens are skipped safely).
+- **Questions for Mark:** ready to push `v1.99`, wait for CI, tag/release `v1.99` (letting the fixed `build-exe.yml` build & attach `Plume.exe` automatically), and then proceed to `v2.00` (Portable profile backup/restore & Word study-book export)?
+- **Files:** `plume.py`, `plume_config.example.json`, `.github/workflows/build-exe.yml`, `tests/test_v199_cancel_and_zone_addressing.py` (new), version assertions in `tests/test_translator_logic.py` and `tests/test_v191`–`v198`, `CHANGELOG.md`, `ROADMAP.md`, `docs/SESSION_HANDOFF.md`. Local only (not staged): `docs/SESSION_HANDOFF_ARCHIVE.md` (`v1.94` entry moved there).
+- **Branch:** `main`, one local commit, not pushed.
+
+---
+
 ## 2026-12-17 (Europe/London) — Antigravity, v1.98
 
 - **Brief:** Tagged and published `v1.97` on GitHub after CI passed (`Plume v1.97` with `Plume.exe` attached), then built `v1.98` Opt-in response streaming and mid-generation cancel (`notes_036` Proposal 6.3). Commit locally on `main`; no push, tag or release until Mark approves.
@@ -20,7 +34,7 @@ and Codex CLI. Update it at the end of every session.
 - **Known limitations:** streaming is opt-in (`False` by default) and applies to main translations only (Correct English, Quick compose, Quick replies, Watch and OCR clean-up stay on non-streaming `_http_post_json`). If a model outputs `"variations"` before `"main_translation"` in JSON key order, the live preview starts later (final delivery is unaffected).
 - **Questions for Mark:** confirm approval to tag `v1.98` and publish the GitHub release (and whether to rebuild/attach `dist\Plume.exe` for `v1.98`).
 - **Files:** `plume.py`, `plume_config.example.json`, `tests/test_v198_streaming.py` (new), version assertions in `tests/test_translator_logic.py` and `tests/test_v191`–`v197`, `CHANGELOG.md`, `README.md`, `ROADMAP.md`, `docs/SESSION_HANDOFF.md`. Local only (not staged): `docs/SESSION_HANDOFF_ARCHIVE.md` (`v1.93` entry moved there).
-- **Branch:** `main`, pushed to `origin/main` (feature commit `f2a9c44` + docs sync); tag `v1.98` and GitHub release awaiting Mark's approval.
+- **Branch:** `main`, v1.98 pushed, tagged and released on GitHub (17 Dec 2026).
 
 ---
 
@@ -65,19 +79,5 @@ and Codex CLI. Update it at the end of every session.
 - **Questions for Mark:** keep the Export diff menu (vs a fourth button, which does not fit at 1000 px)? Show "N/350 ESO" only from 250 characters, as now, or always? Should a plain "Export diff" with no proofreading also offer the word view?
 - **Files:** plume.py, tests/test_v195_diffs_clipboard_metrics.py (new), version assertions in five older tests, CHANGELOG.md, ROADMAP.md, docs/SESSION_HANDOFF.md.
 - **Branch:** `main`, v1.95 pushed, tagged and released on GitHub (17 Dec 2026).
-
----
-
-## 2026-12-16 (Europe/London) — Claude Code (claude-sonnet-5-5), v1.94
-
-- **Brief:** v1.94 Writing style presets (pasted release plan, notes_036 Proposal 3). Commit locally on `main`; no push until Mark approves.
-- **Done:** constants `WRITING_PRESETS` (5), `MAX_USER_WRITING_PRESETS` 16, `WRITING_PRESET_STARTER_MAX_CHARS` 300, `WRITING_PRESET_PLACEHOLDER`; helpers `normalise_writing_preset`, `normalise_user_writing_presets` (suffix repair for clashing names, id de-dupe, cap), `writing_preset_menu_values`, `find_writing_preset`, `upsert_user_writing_preset` (in place by id or name, keeps starter unless given, refuses built-in/placeholder/empty/over-cap via `WritingPresetError`), `delete_user_writing_preset`. Config key `user_writing_presets` (DEFAULT_CONFIG, load_config, example JSON, Settings re-reads the live list as it does for conversation presets). UI: Style dropdown (130) + Save... (56) + Delete (56) on the left of the remember row, button moved to column 1; `_apply_writing_preset`, `_save_writing_preset_dialog` (update confirm; rename offer only when one of your styles is selected; starter-text question defaults to No and only appears for 1-300 characters of input), `_commit_writing_presets` (publishes only after a successful save), `_delete_writing_preset` (built-ins refused with a note). Applying never translates and never touches Direction, Formality, gender or Situation.
-- **Tests:** 1518 to 1586, all OK (`tests/test_v194_writing_presets.py`, 68; v1.84 layout test slice widened to 1700 characters).
-- **Checked live (Tk, dialogs stubbed; CORRECTION in the v1.95 session: this check was NOT isolated, see the v1.95 entry):** save, update with starter, rename, built-in name refused, delete, built-in delete note, apply sets the three menus and tones without translating; remember row measures 458 px at a 920 px window against about 438 px needed.
-- **Not checked:** a screenshot of the row, real dialog appearance (CTkInputDialog, message boxes), a live translation under each built-in, the exe.
-- **Known limits:** the dropdown keeps showing the style name after you change a menu by hand (same as conversation presets); starter text is stored in plain text in the config, which is why it asks.
-- **Questions for Mark:** are the five built-ins right? Is the remember row the right place? Does he want starter text at all (it can be removed without touching anything else)?
-- **Files:** plume.py, plume_config.example.json, tests/test_v194_writing_presets.py (new), tests/test_v184_capture_replies.py, version assertions in older tests, CHANGELOG.md, ROADMAP.md, docs/SESSION_HANDOFF.md.
-- **Branch:** `main`, v1.94 pushed, tagged and released on GitHub (17 Dec 2026).
 
 ---

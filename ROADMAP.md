@@ -11,7 +11,7 @@ protection; changes reviewed and pushed manually per `AGENTS.md` (no auto-push).
 
 ---
 
-**Current version:** `v1.98` (Opt-in response streaming and mid-generation cancel). `v1.97` (Optional Word (.docx) import and export), `v1.96` (Backend retries and Watch circuit cooldown), `v1.95` (Inline diffs, clipboard retry and metrics), `v1.94` (Writing style presets), `v1.93` (Three-tone blending and tone lint), `v1.92` (Zone chat reply flow), `v1.91` (Coloured chat channels and garbled-OCR rejection in Watch), `v1.90` (Quick-compose bar, + Phrasebook into a named book, 350-character Phrasebook entries), `v1.89` (Conversation flow: thread memory, three banner reply choices, shorthand gloss and + Phrasebook), `v1.88` (Banner polish and Watch safety), `v1.87` (ESO-safe ASCII emoticons and opt-in Watch chat), `v1.86` (Same-area capture hotkey, quiet auto-reply and banner), `v1.85` (Ten replies, quick pick and copy), `v1.84` (Capture fixes and five ready-to-send replies), `v1.83` (ESO chat capture to translation) and `v1.82` (OCR proof of concept) are pushed and tagged, as are `v1.81` (Reliability follow-ups) and `v1.80` (Bug-hunt fixes from notes_032). Every release from notes_031 is now built (audited against `plume.py` v1.73).
+**Current version:** `v1.99` (Streaming cancel, zone `+ @Name` addressing and release pipeline fix). `v1.98` (Opt-in response streaming and mid-generation cancel), `v1.97` (Optional Word (.docx) import and export), `v1.96` (Backend retries and Watch circuit cooldown), `v1.95` (Inline diffs, clipboard retry and metrics), `v1.94` (Writing style presets), `v1.93` (Three-tone blending and tone lint), `v1.92` (Zone chat reply flow), `v1.91` (Coloured chat channels and garbled-OCR rejection in Watch), `v1.90` (Quick-compose bar, + Phrasebook into a named book, 350-character Phrasebook entries), `v1.89` (Conversation flow: thread memory, three banner reply choices, shorthand gloss and + Phrasebook), `v1.88` (Banner polish and Watch safety), `v1.87` (ESO-safe ASCII emoticons and opt-in Watch chat), `v1.86` (Same-area capture hotkey, quiet auto-reply and banner), `v1.85` (Ten replies, quick pick and copy), `v1.84` (Capture fixes and five ready-to-send replies), `v1.83` (ESO chat capture to translation) and `v1.82` (OCR proof of concept) are pushed and tagged, as are `v1.81` (Reliability follow-ups) and `v1.80` (Bug-hunt fixes from notes_032). Every release from notes_031 is now built (audited against `plume.py` v1.73).
 
 > **Archive:** Full release specs (`v1.1` through `v1.72`; the v1.73 section stays below in this file) and sequencing notes live verbatim in [`ROADMAP_ARCHIVE.md`](ROADMAP_ARCHIVE.md).
 
@@ -61,6 +61,15 @@ not drop-ins; each release below lists the corrections they need.
   **Correction:** `pcm_to_wav_bytes` is locked, so the odd-byte/frame-alignment trim
   goes in `build_speech_wav_bytes`, not there. Update `speech_rate_note` (v1.72) so the
   pitch caveat disappears when preservation is on.
+
+- **v1.99 — Streaming cancel, zone `+ @Name` addressing and release pipeline fix.**
+  *Built (notes_037 v1.99 scope).* Non-destructive **Cancel** button (sharing
+  the Translate grid slot) and **Esc** shortcut aborting in-flight streams and
+  retries while keeping the input draft intact; opt-in copy-time `@Sender`
+  addressing (`capture_zone_address_sender`, default False) with `sanitise_chat_sender`,
+  `format_zone_addressed_reply` (350-char whole-word trim, double-prefix guard)
+  and a session-only `@Name` pill on Quick compose; `.github/workflows/build-exe.yml`
+  updated to install `python-docx`.
 
 - **v1.98 — Opt-in response streaming and mid-generation cancel.** *Built
   (notes_036 Proposal 6.3).* Opt-in `stream_responses` setting (default False);

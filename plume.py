@@ -128,7 +128,7 @@ except Exception:  # pragma: no cover
 # ===========================================================================
 
 APP_NAME = "Plume"
-APP_VERSION = "1.98"
+APP_VERSION = "1.99"
 APP_TITLE = "Plume \u2014 French \u2194 English conversation helper"
 # Ensure this release metadata aligns with COPYRIGHT and LICENSE.
 APP_COPYRIGHT = (
@@ -945,6 +945,73 @@ def chat_channel_of(text) -> str:
         return ""
     first = text.strip().splitlines()[0]
     return parse_chat_label(_split_one_sender_label(first)[0]).channel
+
+
+_ZONE_ADDRESS_CHANNELS = frozenset({"zone", "group", "guild", "officer"})
+_VALID_CHAT_SENDER_RE = re.compile(
+    r"^[A-Za-z0-9][A-Za-z0-9._'-]{1,31}(?: [A-Za-z0-9._'-]{1,20})?$"
+)
+
+
+def sanitise_chat_sender(sender) -> str:
+    """Return a clean ESO handle/character name, or '' if unsafe or garbled (v1.99).
+
+    Refuses OCR punctuation noise, newlines, control characters and overly
+    long strings so copy-time addressing never injects broken chat commands.
+    """
+    if not isinstance(sender, str) or any(ord(ch) < 32 for ch in sender):
+        return ""
+    cleaned = re.sub(r" +", " ", sender.strip().lstrip("@")).strip()
+    if not cleaned or len(cleaned) > 32:
+        return ""
+    if not _VALID_CHAT_SENDER_RE.match(cleaned):
+        return ""
+    return cleaned
+
+
+def chat_sender_of(text) -> str:
+    """The sanitised sender of the first chat line of *text* ("" when unknown)."""
+    if not isinstance(text, str) or not text.strip():
+        return ""
+    first = text.strip().splitlines()[0]
+    return sanitise_chat_sender(parse_chat_label(_split_one_sender_label(first)[0]).sender)
+
+
+def format_zone_addressed_reply(
+    reply_french: str,
+    sender: str,
+    *,
+    channel: str = "",
+    enabled: bool = False,
+    max_chars: int = ESO_CHAT_MAX_CHARS,
+) -> str:
+    """Optionally prepend '@Sender ' at copy time for non-say chat channels (v1.99).
+
+    Never mutates prompts or model input. Avoids double-prefixing if the reply
+    already starts with '@Sender', and trims on a whole-word boundary if the
+    prefix would otherwise push the reply past *max_chars* (ESO 350 limit).
+    """
+    reply = (reply_french or "").strip()
+    if not reply or not enabled:
+        return reply
+    if (channel or "").strip().casefold() not in _ZONE_ADDRESS_CHANNELS:
+        return reply
+    clean_sender = sanitise_chat_sender(sender)
+    if not clean_sender:
+        return reply
+    prefix = "@{} ".format(clean_sender)
+    if reply.casefold().startswith("@" + clean_sender.casefold()):
+        return reply
+    combined = prefix + reply
+    if len(combined) <= max_chars:
+        return combined
+    budget = max(1, max_chars - len(prefix))
+    trimmed = reply[:budget].rstrip()
+    if " " in trimmed and len(reply) > budget and reply[budget] != " ":
+        head = trimmed.rsplit(" ", 1)[0].rstrip()
+        if head:
+            trimmed = head
+    return prefix + trimmed
 
 
 def quick_reply_banner_header(channel="") -> str:
@@ -2152,6 +2219,7 @@ QUICK_CLIPBOARD_BUSY_STATUS = "Clipboard is empty or busy."
 # (keys, what it does) for the F1 reference. Fixed text, read-only.
 KEYBOARD_SHORTCUTS = (
     ("Ctrl+Enter", "Translate"),
+    ("Esc", "Cancel an in-flight translation (keeps your draft)"),
     ("Ctrl+Shift+Enter", "Correct English, then translate"),
     ("Ctrl+Shift+R", "Reply (Reply to this after incoming French)"),
     ("Ctrl+Shift+T", "Quick translate the clipboard"),
@@ -2905,6 +2973,8 @@ DEFAULT_CONFIG = {
     # channels are both white text, so the colour key is unchanged.
     "capture_chat_channels": list(DEFAULT_CHAT_CHANNELS),
     "capture_watch_debug_log": False,
+    # Opt-in copy-time @Sender prefix for zone/group/guild replies (v1.99).
+    "capture_zone_address_sender": False,
     # Opt-in response streaming & mid-generation cancel (v1.98, notes_036 6.3).
     "stream_responses": False,
 }
@@ -3264,6 +3334,9 @@ def load_config():
     config["capture_watch_debug_log"] = _coerce_bool(
         config.get("capture_watch_debug_log"),
         DEFAULT_CONFIG["capture_watch_debug_log"])
+    config["capture_zone_address_sender"] = _coerce_bool(
+        config.get("capture_zone_address_sender"),
+        DEFAULT_CONFIG["capture_zone_address_sender"])
     config["quick_compose_hotkey_chord"] = coerce_quick_compose_chord(
         config.get("quick_compose_hotkey_chord"))
     if quick_compose_chord_conflict(
@@ -10302,6 +10375,16 @@ if GUI_AVAILABLE:
                 variable=self.capture_debug_var,
             ).grid(row=row, column=0, sticky="w", **pad)
             row += 1
+            # v1.99: opt-in copy-time @Sender prefix for zone/group/guild chat.
+            self.zone_address_sender_var = ctk.BooleanVar(
+                value=self._config.get("capture_zone_address_sender") is True)
+            ctk.CTkCheckBox(
+                body,
+                text="Prefix zone/group/guild replies with @Sender (copy-time only)",
+                variable=self.zone_address_sender_var,
+            ).grid(row=row, column=0, sticky="w", **pad)
+            row += 1
+
             # v1.91: an opt-in local log of each Watch decision.
             self.watch_debug_log_var = ctk.BooleanVar(
                 value=self._config.get("capture_watch_debug_log") is True)
@@ -10529,6 +10612,8 @@ if GUI_AVAILABLE:
                 [name for name, var in self.chat_channel_vars.items() if var.get()])
             self._config["capture_watch_debug_log"] = bool(
                 self.watch_debug_log_var.get())
+            self._config["capture_zone_address_sender"] = bool(
+                self.zone_address_sender_var.get())
             try:
                 set_launch_at_sign_in(want_launch)
             except ConfigError as exc:
@@ -11871,7 +11956,7 @@ if GUI_AVAILABLE:
         def __init__(self, master):
             super().__init__(master)
             self.title("{} — Keyboard shortcuts".format(APP_NAME))
-            self.geometry("460x360")  # v1.83: one more row (Capture chat)
+            self.geometry("460x390")  # v1.99: one more row (Esc cancel)
             self.resizable(False, False)
             self.transient(master)
             self.grid_columnconfigure(1, weight=1)
@@ -12324,9 +12409,14 @@ if GUI_AVAILABLE:
 
         def __init__(self, master, *, corner=DEFAULT_BANNER_CORNER, anchor=None,
                      on_submit=None, on_cancel=None, context_text="",
-                     initial_tone=DEFAULT_REPLY_TONE):
+                     initial_tone=DEFAULT_REPLY_TONE,
+                     sender_label="", initial_address_sender=False):
             super().__init__(master)
             self.tone = coerce_reply_tone(initial_tone)  # session only (v1.92)
+            self._sender_label = sanitise_chat_sender(sender_label)
+            self.address_sender = (
+                bool(initial_address_sender) and bool(self._sender_label)
+            )  # session only (v1.99)
             self._closed = False
             self._had_focus = False
             self._busy = False
@@ -12368,6 +12458,25 @@ if GUI_AVAILABLE:
                 activeforeground=fg, relief="flat", bd=0, padx=6,
                 font=("Segoe UI", 8), cursor="hand2", takefocus=0)
             self.tone_button.pack(side="right", padx=(8, 0))
+            self.address_button = None
+            self._address_palette = (accent, muted)
+            if self._sender_label:
+                self.address_button = tk.Button(
+                    row,
+                    text="+ @Name" if self.address_sender else "@Name",
+                    command=self.toggle_address_sender,
+                    bg=field,
+                    fg=accent if self.address_sender else muted,
+                    activebackground=field,
+                    activeforeground=fg,
+                    relief="flat",
+                    bd=0,
+                    padx=6,
+                    font=("Segoe UI", 8),
+                    cursor="hand2",
+                    takefocus=0,
+                )
+                self.address_button.pack(side="right", padx=(6, 0))
             self.entry = tk.Entry(
                 row, width=54, font=("Segoe UI", 11), bg=field, fg=fg,
                 insertbackground=fg, relief="flat", bd=0,
@@ -12407,6 +12516,22 @@ if GUI_AVAILABLE:
             self.tone = REPLY_TONES[index]
             try:
                 self.tone_button.configure(text=self.tone)
+                self.entry.focus_force()
+            except tk.TclError:  # pragma: no cover - closing
+                pass
+
+        def toggle_address_sender(self):
+            """Toggle copy-time @Sender prefix for this bar only (v1.99)."""
+            if not self._sender_label:
+                return
+            self.address_sender = not self.address_sender
+            accent, muted = self._address_palette
+            try:
+                if self.address_button is not None:
+                    self.address_button.configure(
+                        text="+ @Name" if self.address_sender else "@Name",
+                        fg=accent if self.address_sender else muted,
+                    )
                 self.entry.focus_force()
             except tk.TclError:  # pragma: no cover - closing
                 pass
@@ -12958,6 +13083,7 @@ if GUI_AVAILABLE:
             self._phrasebook_dialog = None
             self._glossary_dialog = None
             self._http_cancel = threading.Event()
+            self._translating_active = False  # v1.99: non-destructive cancel state
             self._stream_preview_rid = None  # v1.98: active streaming preview request id
             self._speech_cancel = threading.Event()
             self._restore_hotkey = RestoreHotkey()
@@ -13536,6 +13662,16 @@ if GUI_AVAILABLE:
                 command=self._run_selected_mode,
             )
             self.translate_btn.grid(row=0, column=2)
+            # v1.99: occupies the same grid slot while translating so the user
+            # can cancel an in-flight stream/request without wiping their draft
+            # and without growing the row at 1000x600.
+            self.cancel_translate_btn = ctk.CTkButton(
+                translate_row, text="Cancel", width=140,
+                fg_color="gray35",
+                command=self._cancel_active_translation,
+            )
+            self.cancel_translate_btn.grid(row=0, column=2)
+            self.cancel_translate_btn.grid_remove()
 
         def _build_right(self, parent):
             # A scrollable body (v1.55, notes_024 2.B follow-up), the same
@@ -13927,6 +14063,8 @@ if GUI_AVAILABLE:
             # focus, and so it respects the disabled Translate button.
             self.input_box.bind("<Control-Return>", self._translate_shortcut)
             self.input_box.bind("<Control-Shift-Return>", self._correct_shortcut)
+            # v1.99: Esc cancels an in-flight translation without wiping the draft.
+            self.bind("<Escape>", self._cancel_active_translation)
             # Undo Clear (v1.53) is bound on the toplevel, not the input box:
             # unlike Translate/Correct English it is not text-editing-specific
             # and should work regardless of which widget has focus. Plain
@@ -15123,7 +15261,6 @@ if GUI_AVAILABLE:
             """
             self._http_cancel.set()
             self._http_cancel = threading.Event()
-            self._stream_preview_rid = None  # v1.98: active streaming preview request id
             return self._http_cancel
 
         def _new_speech_cancel(self):
@@ -15169,6 +15306,10 @@ if GUI_AVAILABLE:
             # stale, honouring the spec's "Clear supersedes a pending request".
             # Undo Clear deliberately does not resurrect a cancelled request.
             self._request_id += 1
+            self._translating_active = False
+            if hasattr(self, "cancel_translate_btn"):
+                self.cancel_translate_btn.grid_remove()
+                self.translate_btn.grid()
             self._speech_request_id += 1
             self._speech_cache = []
             self._new_speech_cancel()
@@ -15736,13 +15877,22 @@ if GUI_AVAILABLE:
                     body_text="The response had no usable reply.")
                 return
             first = choices[0]["french"]
-            self._copy(first)
-            self._watch_last_copied_reply = first
+            channel = chat_channel_of(french_text)
+            sender = chat_sender_of(french_text)
+            address_on = bool(self.config_data.get("capture_zone_address_sender"))
+            copied_first = format_zone_addressed_reply(
+                first, sender, channel=channel, enabled=address_on
+            )
+            self._copy(copied_first)
+            self._watch_last_copied_reply = copied_first
             self._remember_turn(incoming=french_text, reply=first)
             incoming_english = data.get("incoming_english", "")
             memory_on = thread_memory_allowed(self.config_data)
-            channel = chat_channel_of(french_text)
-            context = {"english": incoming_english, "channel": channel}
+            context = {
+                "english": incoming_english,
+                "channel": channel,
+                "sender": sender,
+            }
             self._show_quick_reply_banner(
                 quick_reply_banner_header(channel),
                 incoming_english=incoming_english,
@@ -15753,7 +15903,8 @@ if GUI_AVAILABLE:
                 warning=warning,
                 on_more=lambda: self._open_replies_from_quiet(
                     french_text, incoming_english),
-                on_pick=lambda index: self._quick_reply_pick(choices[index]),
+                on_pick=lambda index: self._quick_reply_pick(
+                    choices[index], sender=sender, channel=channel),
                 on_phrasebook=lambda index: self._save_chat_to_phrasebook(
                     french_text, incoming_english, choices[index]),
                 on_new_conversation=(
@@ -15761,14 +15912,20 @@ if GUI_AVAILABLE:
                 on_compose=lambda: self._open_quick_compose(context),
             )
 
-        def _quick_reply_pick(self, choice):
+        def _quick_reply_pick(self, choice, *, sender="", channel=""):
             """Copy another banner choice. Watch's self-reply guard and the
             thread follow the pick; Plume's window is never raised."""
             text = choice.get("french", "") if isinstance(choice, dict) else ""
             if not text:
                 return
-            self._copy(text)
-            self._watch_last_copied_reply = text
+            copied = format_zone_addressed_reply(
+                text,
+                sender,
+                channel=channel,
+                enabled=bool(self.config_data.get("capture_zone_address_sender")),
+            )
+            self._copy(copied)
+            self._watch_last_copied_reply = copied
             self._remember_turn(reply=text)
 
         def _save_chat_to_phrasebook(self, french_text, english_text, reply=None):
@@ -15862,10 +16019,23 @@ if GUI_AVAILABLE:
             strip = (format_compose_context_reminder(
                 reply_context.get("english", ""), reply_context.get("channel", ""))
                 if reply_context else "")
+            ctx_channel = (
+                (reply_context.get("channel") or "").strip().casefold()
+                if reply_context else ""
+            )
+            ctx_sender = (
+                sanitise_chat_sender(reply_context.get("sender", ""))
+                if reply_context and ctx_channel in _ZONE_ADDRESS_CHANNELS
+                else ""
+            )
             try:
                 self._compose_bar = QuickComposeBar(
                     self, context_text=strip,
                     initial_tone=self.config_data.get("reply_tone"),
+                    sender_label=ctx_sender,
+                    initial_address_sender=bool(
+                        self.config_data.get("capture_zone_address_sender")
+                    ),
                     corner=coerce_banner_corner(
                         self.config_data.get("banner_corner")),
                     anchor=anchor,
@@ -15910,6 +16080,11 @@ if GUI_AVAILABLE:
             extra = ({"replying_to": context.get("english", ""),
                       "channel": context.get("channel", "")}
                      if context else {})
+            address_info = (
+                context.get("sender", ""),
+                context.get("channel", ""),
+                bool(getattr(bar, "address_sender", False)),
+            )
             self._compose_id += 1
             cid = self._compose_id
             bar.set_busy("Translating to French\u2026  (Esc cancels)")
@@ -15929,7 +16104,9 @@ if GUI_AVAILABLE:
                 except Exception as exc:  # pragma: no cover - defensive
                     payload = ("error", "An unexpected error occurred: {}".format(
                         exc.__class__.__name__))
-                self._capture_post(lambda: self._compose_delivered(cid, payload))
+                self._capture_post(
+                    lambda: self._compose_delivered(cid, payload, address_info)
+                )
 
             threading.Thread(target=worker, daemon=True).start()
 
@@ -15943,7 +16120,7 @@ if GUI_AVAILABLE:
                     "Claude API", attempt, attempts, reason, left) + "  (Esc cancels)",
                 wait)
 
-        def _compose_delivered(self, cid, payload):
+        def _compose_delivered(self, cid, payload, address_info=("", "", False)):
             if cid != self._compose_id:
                 return  # cancelled (Esc) or superseded
             kind, data = payload
@@ -15955,13 +16132,17 @@ if GUI_AVAILABLE:
                     QUICK_COMPOSE_FAILED_HEADER, body_text=message)
                 return
             french = data["french"]
-            self._copy(french)
-            self._watch_last_copied_reply = french
+            sender, channel, address_on = address_info
+            copied = format_zone_addressed_reply(
+                french, sender, channel=channel, enabled=address_on
+            )
+            self._copy(copied)
+            self._watch_last_copied_reply = copied
             self._thread.note(self.config_data, reply=french, replace_reply=False)
             self._show_quick_reply_banner(
                 QUICK_COMPOSE_HEADER,
-                reply_french=french, reply_english=data["english"],
-                choices=[{"style": "", "french": french,
+                reply_french=copied, reply_english=data["english"],
+                choices=[{"style": "", "french": copied,
                           "english": data["english"]}],
                 warning=(QUICK_REPLY_TRIMMED_WARNING.format(
                     limit=ESO_CHAT_MAX_CHARS) if data.get("trimmed") else ""))
@@ -17231,6 +17412,10 @@ if GUI_AVAILABLE:
             self._reply_context_armed = False
             self._refresh_thread_label()
             self._request_id += 1
+            self._translating_active = False
+            if hasattr(self, "cancel_translate_btn"):
+                self.cancel_translate_btn.grid_remove()
+                self.translate_btn.grid()
             self._speech_request_id += 1
             self._speech_cache = []
             self._new_speech_cancel()
@@ -18035,7 +18220,11 @@ if GUI_AVAILABLE:
 
                 snapshot["_on_main_preview"] = _on_main_preview
 
+            self._translating_active = True
             self.translate_btn.configure(state="disabled", text="Translating\u2026")
+            if hasattr(self, "cancel_translate_btn"):
+                self.translate_btn.grid_remove()
+                self.cancel_translate_btn.grid()
             self.correct_btn.configure(state="disabled")
             self.reply_btn.configure(state="disabled")
             self.use_as_input_btn.configure(state="disabled")
@@ -18100,6 +18289,33 @@ if GUI_AVAILABLE:
                     self._current_main or "Your main translation will appear here."
                 )
 
+        def _cancel_active_translation(self, _event=None):
+            """Abort an in-flight translation without wiping the input draft (v1.99).
+
+            Bumps _request_id so any late delivery is dropped as stale, signals
+            _new_http_cancel() so an active v1.98 stream closes on its next line
+            (or wakes a retry backoff), restores any partial streaming preview,
+            and leaves input_box and situation_entry untouched.
+            """
+            if not getattr(self, "_translating_active", False):
+                return
+            self._translating_active = False
+            active_rid = self._request_id
+            self._request_id += 1
+            self._new_http_cancel()
+            self._restore_stream_preview_if_needed(active_rid)
+            self._clear_quick_followup()
+            if hasattr(self, "cancel_translate_btn"):
+                self.cancel_translate_btn.grid_remove()
+                self.translate_btn.grid()
+            self.translate_btn.configure(state="normal", text="Translate")
+            self.correct_btn.configure(state="normal", text="Correct English")
+            self.reply_btn.configure(state="normal")
+            self.use_as_input_btn.configure(
+                state="normal" if self._current_main else "disabled"
+            )
+            self._refresh_status(state="Translation cancelled.")
+
         def _deliver(self, rid, snap_text, situation, payload,
                      correction_notes=None, direction=None, revision=None,
                      pre_correction=""):
@@ -18113,6 +18329,10 @@ if GUI_AVAILABLE:
             # Clear, or close). This is the stale-callback guard.
             if result_is_stale(rid, self._request_id):
                 return
+            self._translating_active = False
+            if hasattr(self, "cancel_translate_btn"):
+                self.cancel_translate_btn.grid_remove()
+                self.translate_btn.grid()
             self.translate_btn.configure(state="normal", text="Translate")
             self.correct_btn.configure(state="normal", text="Correct English")
             self.reply_btn.configure(state="normal")

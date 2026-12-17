@@ -62,5 +62,6 @@
   "phrasebook_save_book": "ESO chat",
   "capture_chat_channels": ["say", "zone"],
   "capture_watch_debug_log": false,
+  "capture_zone_address_sender": false,
   "stream_responses": false
 }

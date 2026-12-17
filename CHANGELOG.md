@@ -12,6 +12,13 @@ This file was started on 22 November 2026 from the git commit subjects on
 
 ## [Unreleased]
 
+## [1.99] - 2026-12-17
+
+- **Non-destructive translation cancel:** while a translation is running, the **Translate** slot switches to an active **Cancel** button (and **Esc** cancels from anywhere in the main window) without wiping your draft in the input box or Situation field. Cancelling bumps the request ID, aborts an active v1.98 stream on its next line (or wakes a retry backoff), restores any partial streaming preview to the previous translation (or placeholder), and returns the toolbar cleanly. Listed in the `F1` / `Ctrl+/` keyboard shortcuts dialog.
+- **Opt-in zone chat `+ @Name` addressing (copy-time only):** new Settings switch **Prefix zone/group/guild replies with @Sender (copy-time only)** (`capture_zone_address_sender`, default `false`) and a session-only **`@Name` / `+ @Name`** toggle pill on **Quick compose** when replying to a parsed sender in zone, group, guild, or officer chat. `sanitise_chat_sender()` rejects garbled OCR tokens and control characters; `format_zone_addressed_reply()` avoids double-prefixing, trims cleanly on whole words within ESO's 350-character limit, and applies at copy time only (never sent to Claude and never written into Phrasebook or thread memory).
+- **Release-exe CI build fix:** `.github/workflows/build-exe.yml` now installs `python-docx` alongside `pyinstaller`, `pystray`, and `Pillow` so automated GitHub release builds satisfy `plume.spec`'s strict `import docx` guard and bundle `.docx` support cleanly.
+- New config key: `capture_zone_address_sender` (`false`). `APP_VERSION` 1.99. Tests: `tests/test_v199_cancel_and_zone_addressing.py`.
+
 ## [1.98] - 2026-12-17
 
 - **Opt-in response streaming (Claude & Ollama):** new Settings switch **Stream main translation as it arrives (opt-in)** (`stream_responses`, default `false`). When enabled, main translations stream over pure-stdlib SSE (`iter_anthropic_sse`) for Claude and NDJSON (`iter_ollama_ndjson`) for Ollama via `_http_post_stream()`, leaving non-streaming behaviour completely unchanged when off.
