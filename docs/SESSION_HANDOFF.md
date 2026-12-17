@@ -20,7 +20,7 @@ and Codex CLI. Update it at the end of every session.
 - **Known limits:** the failure count is shared by manual and Watch requests (three failed manual requests also pause Watch); a failed manual probe during a cooldown re-opens it for the next, longer step; a message Watch picked just before a failure is not re-offered (Watch marks it seen when it picks it, as before). The circuit is in memory only and resets on restart.
 - **Questions for Mark:** are 3 failures, then 30 s doubling to 120 s, sensible? Is the quiet status line while Watch cools down what you want (the alternative is no status at all)?
 - **Files:** plume.py, tests/test_v196_retries_and_circuit.py (new), tests/test_translator_logic.py, version assertions in older tests, CHANGELOG.md, ROADMAP.md, docs/SESSION_HANDOFF.md.
-- **Branch:** `main`, one local commit, not pushed.
+- **Branch:** `main`, v1.96 pushed, tagged and released on GitHub (17 Dec 2026).
 
 ---
 
@@ -36,7 +36,7 @@ and Codex CLI. Update it at the end of every session.
 - **Known limits:** cross-language word diffs are not meaningful, so they are never produced (source against translation stays a line diff). The ESO figure is only shown on French results. History entries carry no proofreading text, so reopening one has no corrections section.
 - **Questions for Mark:** keep the Export diff menu (vs a fourth button, which does not fit at 1000 px)? Show "N/350 ESO" only from 250 characters, as now, or always? Should a plain "Export diff" with no proofreading also offer the word view?
 - **Files:** plume.py, tests/test_v195_diffs_clipboard_metrics.py (new), version assertions in five older tests, CHANGELOG.md, ROADMAP.md, docs/SESSION_HANDOFF.md.
-- **Branch:** `main`, one local commit, not pushed.
+- **Branch:** `main`, v1.95 pushed, tagged and released on GitHub (17 Dec 2026).
 
 ---
 
@@ -50,7 +50,7 @@ and Codex CLI. Update it at the end of every session.
 - **Known limits:** the dropdown keeps showing the style name after you change a menu by hand (same as conversation presets); starter text is stored in plain text in the config, which is why it asks.
 - **Questions for Mark:** are the five built-ins right? Is the remember row the right place? Does he want starter text at all (it can be removed without touching anything else)?
 - **Files:** plume.py, plume_config.example.json, tests/test_v194_writing_presets.py (new), tests/test_v184_capture_replies.py, version assertions in older tests, CHANGELOG.md, ROADMAP.md, docs/SESSION_HANDOFF.md.
-- **Branch:** `main`, one local commit, not pushed.
+- **Branch:** `main`, v1.94 pushed, tagged and released on GitHub (17 Dec 2026).
 
 ---
 
@@ -62,7 +62,7 @@ and Codex CLI. Update it at the end of every session.
 - **Not checked:** live Claude output under the new prompt (translation wording will differ), the lint's false-positive rate on real text (it is heuristic: "no"/"ne"/"pas" count as negation, "lol"/"mdr" as laughter), a screenshot of the advisory label.
 - **Questions for Mark:** are Terse+Reassuring, Terse+Courteous and Playful+Direct really conflicts? Keep "later choice wins"?
 - **Files:** plume.py, tests/test_v193_tone_blending.py (new), tests/test_v184_capture_replies.py, version assertions in three tests, CHANGELOG.md, ROADMAP.md, docs/SESSION_HANDOFF.md.
-- **Branch:** `main`, one local commit, not pushed.
+- **Branch:** `main`, v1.93 pushed, tagged and released on GitHub (17 Dec 2026).
 
 ---
 
@@ -73,6 +73,6 @@ and Codex CLI. Update it at the end of every session.
 - **Tests:** 1394 to 1459, all OK (`tests/test_v192_zone_reply_flow.py`, 65; below the plan's 60-75 only in code size, not count). Banner with five buttons measures 463 px wide, bar with strip 609 px (Tk, headless). Not run: live Claude output, a real ESO session, a screenshot of the banner, the exe.
 - **Questions for Mark:** keep Reply... and the pill? Should channel guidance be on by default (it is now)? "+ @Name" later or dropped?
 - **Files:** plume.py, tests/test_v192_zone_reply_flow.py (new), CHANGELOG.md, ROADMAP.md, docs/SESSION_HANDOFF.md (+ archive move).
-- **Branch:** `main`, one local commit, not pushed.
+- **Branch:** `main`, v1.92 pushed, tagged and released on GitHub (17 Dec 2026).
 
 ---
