@@ -342,7 +342,7 @@ class TestV200DialogWiring(unittest.TestCase):
 
 class TestVersion(unittest.TestCase):
     def test_app_version(self):
-        self.assertEqual(plume.APP_VERSION, "2.03")
+        self.assertEqual(plume.APP_VERSION, "2.04")
 
 
 if __name__ == "__main__":

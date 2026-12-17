@@ -34,7 +34,7 @@ The hard rule underneath every release:
 | --- | --- |
 | **Faithfulness** | Main + five alternatives with English meaning checks; no silent rewriting |
 | **Conversation craft** | tu/vous, Me/You gender agreement, situations, tones, writing profile, presets |
-| **Privacy-aware** | Claude (cloud) or Ollama (local); opt-in history; keys masked; no phrase logging |
+| **Privacy-aware** | Claude (cloud), Gemini (cloud) or Ollama (local); opt-in history; keys masked; no phrase logging |
 | **Windows-native** | Dark CustomTkinter UI, British English throughout, optional tray / exe |
 
 ---
@@ -53,7 +53,7 @@ The hard rule underneath every release:
 | **Situations, tones, presets** | Built-in and saved situations; register tones; conversation presets; writing profile |
 | **History & export** | Optional local favourites, search, Anki/Markdown export, study sheet / diff |
 | **Speak / Correct English** | Optional ElevenLabs Speak + Speak source (Stop / Normal·0.8×·0.75×); Correct English then translate |
-| **Backends** | Claude (cloud) or Ollama (local); optional Claude→Ollama fallback |
+| **Backends** | Claude (cloud), Gemini (cloud) or Ollama (local); optional Claude→Gemini / Claude→Ollama fallback |
 | **One-click launch** | `Plume.bat`, or `python plume.py` / `py -3 plume.py` |
 | **Optional exe** | `pyinstaller plume.spec` (Windows app icon: `icon/icon-96.ico`) |
 
@@ -76,7 +76,7 @@ Real CustomTkinter captures from a Windows session. More shots (Settings, Glossa
 
 ## Quick start
 
-**Prerequisites:** Windows 11 · **Python 3.10+** · one backend (Claude API key **or** a running Ollama model)
+**Prerequisites:** Windows 11 · **Python 3.10+** · one backend (Claude API key, Gemini API key, **or** a running Ollama model)
 
 ```powershell
 cd C:\Plume
@@ -612,17 +612,29 @@ has its own cancel (v1.65): Clear, Reopen from History, closing the
 window, or a newer Speak wakes a Speak that is waiting to retry, while a
 translation starting never cancels a Speak (or the reverse).
 
-Optional: **"If Claude is unavailable, retry once with local Ollama"**
-(Settings, off by default) tries Ollama a single time after Claude
-exhausts its retries, if a local model is configured — never the other
-way round. A short advisory says so on the result when it happens.
+Optional: **"If Claude is unavailable, retry once with Gemini"** (v2.04,
+Settings, off by default) and **"If Claude is unavailable, retry once with
+local Ollama"** (Settings, off by default) try the configured fallback a
+single time after Claude exhausts its retries — never the other way round.
+A short advisory says so on the result when it happens.
 
 Optional: **"Stream main translation as it arrives (opt-in)"** (v1.98,
-Settings, off by default) streams Claude (SSE) and Ollama (NDJSON) main
-translations over standard-library `urllib`, showing a live preview of the
-main translation while keeping strict final JSON validation on delivery and
-allowing fast mid-generation cancellation via **Cancel** / **Esc** (v1.99,
-keeping your draft intact) or **Clear**.
+Settings, off by default) streams Claude (SSE), Gemini (SSE, v2.04) and
+Ollama (NDJSON) main translations over standard-library `urllib`, showing a
+live preview of the main translation while keeping strict final JSON
+validation on delivery and allowing fast mid-generation cancellation via
+**Cancel** / **Esc** (v1.99, keeping your draft intact) or **Clear**.
+
+### Gemini (cloud, v2.04)
+
+Uses Google's Gemini REST endpoint at
+`https://generativelanguage.googleapis.com/v1beta/models/<model>:generateContent`
+(or `:streamGenerateContent?alt=sse` when streaming is enabled), passing the
+API key strictly in the `x-goog-api-key` header. The default model is
+`gemini-2.5-flash` and can be changed in Settings. The key is read from the
+config file if entered, otherwise from `GEMINI_API_KEY` (or `GOOGLE_API_KEY`).
+Gemini can be selected directly from the toolbar or Settings, or enabled as an
+opt-in one-shot fallback when Claude is unavailable.
 
 ### Ollama (local, privacy-first)
 
@@ -641,6 +653,7 @@ via `/api/tags`.
 ## Privacy
 
 - **Claude** processes text in the cloud: what you submit is sent to Anthropic.
+- **Gemini** processes text in the cloud: what you submit is sent to Google (with its own separate privacy acknowledgement).
 - **Ollama** keeps everything on this machine, subject to your own Ollama setup.
 - **ElevenLabs Speak** sends only the selected text to ElevenLabs when you use
   a Speak button and have configured an ElevenLabs key. Replaying a clip you
@@ -648,7 +661,8 @@ via `/api/tags`.
   written to the history or config files) until you Clear, reopen a history
   entry or close Plume.
 - API keys are stored only if you deliberately enter them; otherwise Plume
-  prefers `ANTHROPIC_API_KEY` for Claude. Settings shows stored keys **masked**.
+  prefers `ANTHROPIC_API_KEY` for Claude and `GEMINI_API_KEY` (or
+  `GOOGLE_API_KEY`) for Gemini. Settings shows stored keys **masked**.
 - Plume does **not** log source messages, translated messages, headers or keys.
 - **Thread memory** (v1.89, on by default, Settings switch): the last few chat
   lines are sent to Claude again as context for reply suggestions, only after

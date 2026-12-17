@@ -12,6 +12,43 @@ This file was started on 22 November 2026 from the git commit subjects on
 
 ## [Unreleased]
 
+## [2.04] - 2026-12-17
+
+### Added
+- **Google Gemini API backend (`gemini`)** alongside Claude (`anthropic`) and
+  Ollama (`ollama`), selectable directly from both the main toolbar and
+  `SettingsDialog` (`BACKENDS = ("anthropic", "gemini", "ollama")`).
+- Pure standard-library `urllib` Gemini client in `plume.py`: `call_gemini()`,
+  `_gemini_text_from_response()`, `iter_gemini_sse()`, and
+  `gemini_key_available()`, sending the API key strictly via the
+  `x-goog-api-key` header (never in the URL), reading `gemini_api_key` or
+  `GEMINI_API_KEY` / `GOOGLE_API_KEY`, defaulting to `gemini-2.5-flash`,
+  supporting opt-in SSE streaming (`:streamGenerateContent?alt=sse`), filtering
+  Gemini 2.5 `thought` parts, and using an independent `"gemini"` circuit
+  breaker key.
+- **Opt-in Claude-to-Gemini one-shot fallback (`fallback_to_gemini`)**: when
+  Claude fails after retries and a Gemini API key is configured, Plume retries
+  once with Gemini (chaining to local Ollama if `fallback_to_ollama` is also
+  enabled and Gemini fails), resets the streaming preview extractor, and
+  prepends `FALLBACK_GEMINI_NOTE`. Local Ollama never falls back to cloud
+  providers, and cancelled requests never fall back.
+- Dedicated Google privacy consent (`gemini_privacy_ack`) in `_CONSENT_KEYS`,
+  `SettingsDialog`, and translate/correct privacy prompts, with both
+  `gemini_api_key` and `gemini_privacy_ack` protected in
+  `_PORTABLE_SECRET_KEYS`.
+- `tests/test_v204_gemini_backend.py` (19 deterministic offline tests) covering
+  three-backend selection, config/consent hardening, portable-profile secret
+  protection, Gemini HTTP/SSE handling, fallback chains, `APP_VERSION == "2.04"`,
+  and an explicit freeze guard confirming all 12 `WATCH_GATE_*` constants remain
+  unchanged.
+
+### Changed
+- Bumped `APP_VERSION` from `"2.03"` to `"2.04"` and updated
+  `plume_config.example.json` with `gemini_api_key`, `gemini_model`,
+  `gemini_privacy_ack`, and `fallback_to_gemini`.
+- Extended `normalise_backend()`, `_backend_label()`, `format_status()`, and
+  `claude_only_snapshot()` for the three-backend model set.
+
 ## [2.03] - 2026-12-17
 
 ### Added

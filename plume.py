@@ -56,6 +56,7 @@ import threading
 import time
 import unicodedata
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 import wave
@@ -128,7 +129,7 @@ except Exception:  # pragma: no cover
 # ===========================================================================
 
 APP_NAME = "Plume"
-APP_VERSION = "2.03"
+APP_VERSION = "2.04"
 APP_TITLE = "Plume \u2014 French \u2194 English conversation helper"
 # Ensure this release metadata aligns with COPYRIGHT and LICENSE.
 APP_COPYRIGHT = (
@@ -2767,6 +2768,13 @@ DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-4-6"
 ANTHROPIC_MAX_TOKENS = 4096
 ANTHROPIC_TIMEOUT = 60
 
+GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
+DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+GEMINI_MAX_TOKENS = 4096
+GEMINI_TIMEOUT = 60
+
+BACKENDS = ("anthropic", "gemini", "ollama")
+
 OLLAMA_BASE_URL = "http://localhost:11434"
 OLLAMA_CHAT_PATH = "/api/chat"
 OLLAMA_TAGS_PATH = "/api/tags"
@@ -3043,9 +3051,13 @@ def format_retry_status(service, attempt, attempts, reason, wait) -> str:
 
 
 def _backend_label(snapshot) -> str:
-    """Fixed display name of the configured backend (v1.74)."""
+    """Fixed display name of the configured backend (v1.74, widened v2.04)."""
     backend = snapshot.get("backend") if isinstance(snapshot, dict) else None
-    return {"anthropic": "Claude API", "ollama": "Ollama"}.get(backend, "backend")
+    return {
+        "anthropic": "Claude API",
+        "gemini": "Gemini API",
+        "ollama": "Ollama",
+    }.get(backend, "backend")
 
 
 SPEECH_CACHE_LIMIT = 8
@@ -3137,8 +3149,11 @@ DEFAULT_CONFIG = {
     "backend": "anthropic",
     "anthropic_api_key": "",
     "anthropic_model": DEFAULT_ANTHROPIC_MODEL,
+    "gemini_api_key": "",
+    "gemini_model": DEFAULT_GEMINI_MODEL,
     "ollama_model": DEFAULT_OLLAMA_MODEL,
     "privacy_ack": False,
+    "gemini_privacy_ack": False,
     "default_direction": DIR_AUTO,
     "default_french_formality": FORM_INFORMAL,
     "default_french_variant": VARIANT_NEUTRAL,
@@ -3165,6 +3180,7 @@ DEFAULT_CONFIG = {
     "default_tones": [],
     "default_writing_profile": {},
     "french_typography": False,
+    "fallback_to_gemini": False,
     "fallback_to_ollama": False,
     "lowercase_output": False,
     "speech_rate": SPEECH_RATE_NORMAL,
@@ -3356,12 +3372,15 @@ def _coerce_choice(value, allowed, default):
 
 
 def normalise_backend(value) -> str:
-    """Return 'ollama' if *value* means Ollama, else 'anthropic'.
+    """Return 'ollama', 'gemini', or 'anthropic' (default).
 
     Centralises the coercion rule so load_config() and the toolbar backend
-    toggle can never disagree about what counts as Ollama.
+    toggle can never disagree about which backend is active.
     """
-    return "ollama" if str(value or "").strip().lower() == "ollama" else "anthropic"
+    cleaned = str(value or "").strip().lower()
+    if cleaned in ("ollama", "gemini"):
+        return cleaned
+    return "anthropic"
 
 
 def coerce_positive_int(value, default: int) -> int:
@@ -3380,7 +3399,12 @@ def _coerce_bool(value, default: bool) -> bool:
 
 # Consent and local-storage flags must be genuine JSON booleans: "false" is a
 # non-empty string and bool("false") is True, which would switch consent on.
-_CONSENT_KEYS = ("privacy_ack", "elevenlabs_privacy_ack", "save_local_history")
+_CONSENT_KEYS = (
+    "privacy_ack",
+    "gemini_privacy_ack",
+    "elevenlabs_privacy_ack",
+    "save_local_history",
+)
 CONSENT_INVALID_MESSAGE = (
     "The privacy settings in the configuration file are invalid. Consent and "
     "history storage were left off."
@@ -3524,6 +3548,12 @@ def load_config():
         config.get("default_writing_profile")
     )
     config["french_typography"] = _coerce_bool(config.get("french_typography"), DEFAULT_CONFIG["french_typography"])
+    config["gemini_model"] = (
+        str(config.get("gemini_model") or "").strip() or DEFAULT_GEMINI_MODEL
+    )
+    config["fallback_to_gemini"] = _coerce_bool(
+        config.get("fallback_to_gemini"), DEFAULT_CONFIG["fallback_to_gemini"]
+    )
     config["fallback_to_ollama"] = _coerce_bool(config.get("fallback_to_ollama"), DEFAULT_CONFIG["fallback_to_ollama"])
     config["lowercase_output"] = _coerce_bool(config.get("lowercase_output"), DEFAULT_CONFIG["lowercase_output"])
     config["speech_rate"] = normalise_speech_rate(config.get("speech_rate"))
@@ -3632,8 +3662,10 @@ PORTABLE_PROFILE_VERSION = 1
 
 _PORTABLE_SECRET_KEYS = frozenset({
     "anthropic_api_key",
+    "gemini_api_key",
     "elevenlabs_api_key",
     "privacy_ack",
+    "gemini_privacy_ack",
     "elevenlabs_privacy_ack",
     "tesseract_path",
     "capture_last_area",
@@ -7447,11 +7479,23 @@ def claude_key_available(config_snapshot) -> bool:
     return bool(os.environ.get("ANTHROPIC_API_KEY", "").strip())
 
 
+def gemini_key_available(config_snapshot) -> bool:
+    """True when a Gemini API key is set (config, GEMINI_API_KEY, or GOOGLE_API_KEY)."""
+    key = config_snapshot.get("gemini_api_key") if isinstance(config_snapshot, dict) else ""
+    if isinstance(key, str) and key.strip():
+        return True
+    return bool(
+        (os.environ.get("GEMINI_API_KEY") or "").strip()
+        or (os.environ.get("GOOGLE_API_KEY") or "").strip()
+    )
+
+
 def claude_only_snapshot(config_snapshot) -> dict:
-    """A copy of the snapshot pinned to Claude, with no Ollama fallback."""
+    """A copy of the snapshot pinned to Claude, with no fallback."""
     pinned = dict(config_snapshot)
     pinned["backend"] = "anthropic"
     pinned["fallback_to_ollama"] = False
+    pinned["fallback_to_gemini"] = False
     return pinned
 
 
@@ -9352,6 +9396,60 @@ def iter_anthropic_sse(byte_lines):
             raise failure
 
 
+def iter_gemini_sse(byte_lines):
+    """Yield text deltas from Gemini streamGenerateContent SSE byte lines (v2.04)."""
+    for raw in byte_lines:
+        try:
+            line = raw.decode("utf-8").rstrip("\r\n")
+        except UnicodeError as exc:
+            raise BackendError("The Gemini stream could not be read.") from exc
+        if not line or line.startswith(":"):
+            continue
+        if not line.startswith("data:"):
+            continue
+        payload_text = line[5:].strip()
+        if not payload_text or payload_text == "[DONE]":
+            continue
+        try:
+            event = strict_json_loads(payload_text)
+        except (ValueError, RecursionError) as exc:
+            raise BackendError("The Gemini stream could not be read.") from exc
+        if not isinstance(event, dict):
+            continue
+        if event.get("error"):
+            err_body = event.get("error")
+            status = err_body.get("status") if isinstance(err_body, dict) else ""
+            code = err_body.get("code") if isinstance(err_body, dict) else None
+            failure = BackendError(
+                "The translation service reported a temporary error. "
+                "Please retry."
+            )
+            if status in ("RESOURCE_EXHAUSTED", "UNAVAILABLE", "INTERNAL") or code in (429, 500, 503):
+                _transient(failure)
+            raise failure
+        candidates = event.get("candidates")
+        if not isinstance(candidates, list) or not candidates:
+            continue
+        first = candidates[0]
+        if not isinstance(first, dict):
+            continue
+        content = first.get("content")
+        if isinstance(content, dict):
+            for part in content.get("parts") or []:
+                if (
+                    isinstance(part, dict)
+                    and not part.get("thought")
+                    and isinstance(part.get("text"), str)
+                    and part["text"]
+                ):
+                    yield part["text"]
+        if first.get("finishReason") == "MAX_TOKENS":
+            raise BackendError(
+                "The translation was cut short by the model's length "
+                "limit. Please shorten the message and try again."
+            )
+
+
 def iter_ollama_ndjson(byte_lines):
     """Yield text chunks from Ollama /api/chat NDJSON byte lines (v1.98)."""
     for raw in byte_lines:
@@ -9574,6 +9672,125 @@ def _anthropic_text_from_response(data) -> str:
     return text
 
 
+def call_gemini(config_snapshot, system_prompt, user_text):
+    """Send a translation request to the Google Gemini generateContent endpoint (v2.04)."""
+    api_key = (config_snapshot.get("gemini_api_key") or "").strip()
+    if not api_key:
+        api_key = (
+            (os.environ.get("GEMINI_API_KEY") or "").strip()
+            or (os.environ.get("GOOGLE_API_KEY") or "").strip()
+        )
+    if not api_key:
+        raise BackendError(
+            "No Gemini API key is set. Add one in Settings, or set the "
+            "GEMINI_API_KEY environment variable."
+        )
+    model = (config_snapshot.get("gemini_model") or "").strip() or DEFAULT_GEMINI_MODEL
+    if model.startswith("models/"):
+        model = model[len("models/"):].strip() or DEFAULT_GEMINI_MODEL
+    quoted_model = urllib.parse.quote(model, safe="-._")
+    headers = {
+        "content-type": "application/json",
+        "x-goog-api-key": api_key,
+    }
+    on_text_chunk = config_snapshot.get("_on_text_chunk")
+    use_stream = (
+        config_snapshot.get("stream_responses") is True
+        and callable(on_text_chunk)
+    )
+    payload = {
+        "system_instruction": {
+            "parts": [{"text": system_prompt}],
+        },
+        "contents": [
+            {
+                "role": "user",
+                "parts": [{"text": user_text}],
+            }
+        ],
+        "generationConfig": {
+            "maxOutputTokens": GEMINI_MAX_TOKENS,
+            "responseMimeType": "application/json",
+        },
+    }
+    if use_stream:
+        url = "{}/{}:streamGenerateContent?alt=sse".format(
+            GEMINI_BASE_URL, quoted_model
+        )
+        text = _http_post_stream(
+            url,
+            payload,
+            headers,
+            GEMINI_TIMEOUT,
+            iter_chunks=iter_gemini_sse,
+            service_name="Gemini API",
+            retryable_codes=HTTP_RETRYABLE_CODES,
+            cancel_event=config_snapshot.get("_cancel_event"),
+            on_retry=config_snapshot.get("_on_retry"),
+            on_retry_detail=config_snapshot.get("_on_retry_detail"),
+            on_text_chunk=on_text_chunk,
+            circuit_key="gemini",
+        )
+        if not text:
+            raise BackendError("The Gemini API returned an empty message.")
+        return text
+    url = "{}/{}:generateContent".format(GEMINI_BASE_URL, quoted_model)
+    data = _http_post_json(
+        url,
+        payload,
+        headers,
+        GEMINI_TIMEOUT,
+        service_name="Gemini API",
+        retryable_codes=HTTP_RETRYABLE_CODES,
+        cancel_event=config_snapshot.get("_cancel_event"),
+        on_retry=config_snapshot.get("_on_retry"),
+        on_retry_detail=config_snapshot.get("_on_retry_detail"),
+        circuit_key="gemini",
+    )
+    return _gemini_text_from_response(data)
+
+
+def _gemini_text_from_response(data) -> str:
+    """Pull concatenated non-thought text parts from a Gemini response body."""
+    if not isinstance(data, dict):
+        raise BackendError("The Gemini API returned a response that could not be read.")
+    if data.get("error"):
+        raise BackendError(
+            "The Gemini API reported an error. Please check the model name in Settings."
+        )
+    candidates = data.get("candidates")
+    if not isinstance(candidates, list) or not candidates:
+        feedback = data.get("promptFeedback")
+        if isinstance(feedback, dict) and feedback.get("blockReason"):
+            raise BackendError("The Gemini API declined to process this message.")
+        raise BackendError("The Gemini API returned an empty message.")
+    first = candidates[0]
+    if not isinstance(first, dict):
+        raise BackendError("The Gemini API returned a response that could not be read.")
+    finish_reason = first.get("finishReason")
+    if finish_reason == "MAX_TOKENS":
+        raise BackendError(
+            "The translation was cut short by the model's length limit. Please "
+            "shorten the message and try again."
+        )
+    content = first.get("content")
+    parts = []
+    if isinstance(content, dict):
+        for part in content.get("parts") or []:
+            if (
+                isinstance(part, dict)
+                and not part.get("thought")
+                and isinstance(part.get("text"), str)
+            ):
+                parts.append(part["text"])
+    text = "".join(parts).strip()
+    if not text:
+        if finish_reason in ("SAFETY", "RECITATION", "PROHIBITED_CONTENT", "BLOCKLIST"):
+            raise BackendError("The Gemini API declined to process this message.")
+        raise BackendError("The Gemini API returned an empty message.")
+    return text
+
+
 def call_ollama(config_snapshot, system_prompt, user_text):
     """Send a translation request to a local Ollama instance."""
     model = config_snapshot.get("ollama_model") or DEFAULT_OLLAMA_MODEL
@@ -9699,36 +9916,60 @@ def list_ollama_models(base_url=OLLAMA_BASE_URL):
 def run_backend(config_snapshot, system_prompt, user_text):
     """Dispatch to the configured backend using a copied config snapshot.
 
-    Optional one-shot Ollama fallback (v1.38, notes_015 2.E): if the
-    primary backend is Claude and it exhausts retries with a BackendError,
-    and the user opted in (fallback_to_ollama) with an Ollama model
-    configured, try Ollama once. Never the other way round — Ollama must
-    not silently ship text to Anthropic — and a cancelled request is never
+    Optional one-shot fallbacks from Claude (v1.38 Ollama; v2.04 Gemini):
+    if the primary backend is Claude and it exhausts retries with a
+    BackendError, try the opted-in fallback backend once — Gemini first
+    when fallback_to_gemini is enabled with a Gemini API key available,
+    then local Ollama when fallback_to_ollama is enabled with an Ollama
+    model configured. Never the other way round — Ollama must not silently
+    ship text to a cloud provider — and a cancelled request is never
     retried on a different backend. config_snapshot is already a private
     per-request copy (see _translate), so marking it here is safe; sets
-    "_used_fallback" rather than changing this function's return type, so
-    translate() can append a single notes[] advisory.
+    "_used_fallback" and "_fallback_backend" rather than changing this
+    function's return type, so translate() can append a single notes[]
+    advisory.
     """
     backend = normalise_backend(config_snapshot.get("backend"))
     try:
         if backend == "ollama":
             return call_ollama(config_snapshot, system_prompt, user_text)
+        if backend == "gemini":
+            return call_gemini(config_snapshot, system_prompt, user_text)
         return call_anthropic(config_snapshot, system_prompt, user_text)
     except BackendError as exc:
-        if (
-            backend == "ollama"
-            or not config_snapshot.get("fallback_to_ollama")
-            or not (config_snapshot.get("ollama_model") or "").strip()
-            or "cancelled" in str(exc).casefold()
-        ):
+        if backend != "anthropic" or "cancelled" in str(exc).casefold():
             raise
         on_reset = config_snapshot.get("_on_stream_reset")
-        if callable(on_reset):
-            with contextlib.suppress(Exception):
-                on_reset()
-        text = call_ollama(config_snapshot, system_prompt, user_text)
-        config_snapshot["_used_fallback"] = True
-        return text
+        last_exc = exc
+        if (
+            config_snapshot.get("fallback_to_gemini")
+            and gemini_key_available(config_snapshot)
+        ):
+            if callable(on_reset):
+                with contextlib.suppress(Exception):
+                    on_reset()
+            try:
+                text = call_gemini(config_snapshot, system_prompt, user_text)
+            except BackendError as gemini_exc:
+                if "cancelled" in str(gemini_exc).casefold():
+                    raise
+                last_exc = gemini_exc
+            else:
+                config_snapshot["_used_fallback"] = True
+                config_snapshot["_fallback_backend"] = "gemini"
+                return text
+        if (
+            config_snapshot.get("fallback_to_ollama")
+            and (config_snapshot.get("ollama_model") or "").strip()
+        ):
+            if callable(on_reset):
+                with contextlib.suppress(Exception):
+                    on_reset()
+            text = call_ollama(config_snapshot, system_prompt, user_text)
+            config_snapshot["_used_fallback"] = True
+            config_snapshot["_fallback_backend"] = "ollama"
+            return text
+        raise last_exc
 
 
 def translate(config_snapshot, text, situation=""):
@@ -9798,10 +10039,17 @@ def translate(config_snapshot, text, situation=""):
     raw = run_backend(backend_snapshot, system_prompt, user_envelope)
     if backend_snapshot is not config_snapshot and backend_snapshot.get("_used_fallback"):
         config_snapshot["_used_fallback"] = True
+        if backend_snapshot.get("_fallback_backend"):
+            config_snapshot["_fallback_backend"] = backend_snapshot["_fallback_backend"]
     result = parse_translation_result(raw, forced_direction=direction)
     result = restore_result_tokens(result, mapping, masked)
     if config_snapshot.get("_used_fallback"):
-        result["notes"] = [FALLBACK_NOTE] + result.get("notes", [])
+        fb_note = (
+            FALLBACK_GEMINI_NOTE
+            if config_snapshot.get("_fallback_backend") == "gemini"
+            else FALLBACK_NOTE
+        )
+        result["notes"] = [fb_note] + result.get("notes", [])
     return result
 
 
@@ -10148,9 +10396,11 @@ def format_status(config, char_count, state="ready") -> str:
     """Build the status-bar line. Never includes the submitted phrase."""
     # v1.80 (notes_032 C2): fixed labels only. A configured model string can
     # hold anything the user pasted, a key included, so it is never echoed.
-    backend = config.get("backend", "anthropic")
+    backend = normalise_backend(config.get("backend", "anthropic"))
     if backend == "ollama":
         left = "Backend: Ollama (local) \u2014 stays on this machine"
+    elif backend == "gemini":
+        left = "Backend: Gemini \u2014 text is sent to Google"
     else:
         left = "Backend: Claude \u2014 text is sent to Anthropic"
     # Honour an explicit state (e.g. "translating…"); fall back to the character
@@ -10414,12 +10664,13 @@ FIDELITY_TONE_EMBELLISH_NOTE = (
 FIDELITY_TONE_NEGATION_NOTE = (
     "A negation in the source may be missing from the translation.")
 FALLBACK_NOTE = "Claude was unavailable; translated with local Ollama."
+FALLBACK_GEMINI_NOTE = "Claude was unavailable; translated with Gemini."
 ADVISORY_CHECK_LANGUAGE = "Check the detected language."
 ADVISORY_CHECK_WORDING = "Check the wording and protected items."
 TRUSTED_LOCAL_ADVISORIES = frozenset({
     FIDELITY_NUMBER_NOTE, FIDELITY_URL_NOTE, FIDELITY_KEEP_NOTE,
     FIDELITY_GLOSSARY_NOTE, FIDELITY_TONE_EMBELLISH_NOTE,
-    FIDELITY_TONE_NEGATION_NOTE, FALLBACK_NOTE,
+    FIDELITY_TONE_NEGATION_NOTE, FALLBACK_NOTE, FALLBACK_GEMINI_NOTE,
 })
 
 # v1.93: local tone lint. Closed marker lists, matched on whole words; each
@@ -10949,10 +11200,10 @@ if GUI_AVAILABLE:
             # Backend selector
             ctk.CTkLabel(body, text="Backend").grid(row=row, column=0, sticky="w", padx=16)
             row += 1
-            self.backend_var = ctk.StringVar(value=self._config.get("backend", "anthropic"))
+            self.backend_var = ctk.StringVar(value=normalise_backend(self._config.get("backend")))
             backend_row = ctk.CTkSegmentedButton(
                 body,
-                values=["anthropic", "ollama"],
+                values=list(BACKENDS),
                 variable=self.backend_var,
             )
             backend_row.grid(row=row, column=0, sticky="ew", **pad)
@@ -10983,6 +11234,33 @@ if GUI_AVAILABLE:
             self.model_entry.grid(row=row, column=0, sticky="ew", **pad)
             row += 1
 
+            # Gemini key (v2.04)
+            ctk.CTkLabel(body, text="Gemini API key").grid(row=row, column=0, sticky="w", padx=16)
+            row += 1
+            self.gemini_key_entry = ctk.CTkEntry(body, show="\u2022", placeholder_text="AIza...")
+            self.gemini_key_entry.grid(row=row, column=0, sticky="ew", **pad)
+            existing_gemini_key = self._config.get("gemini_api_key", "")
+            if existing_gemini_key:
+                self.gemini_key_entry.insert(0, existing_gemini_key)
+            row += 1
+            self.gemini_key_label = ctk.CTkLabel(
+                body,
+                text="Stored key: {}".format(mask_api_key(existing_gemini_key)),
+                text_color="gray70",
+            )
+            self.gemini_key_label.grid(row=row, column=0, sticky="w", padx=16)
+            row += 1
+
+            # Gemini model (v2.04)
+            ctk.CTkLabel(body, text="Gemini model").grid(row=row, column=0, sticky="w", padx=16)
+            row += 1
+            self.gemini_model_entry = ctk.CTkEntry(body)
+            self.gemini_model_entry.insert(
+                0, self._config.get("gemini_model", DEFAULT_GEMINI_MODEL)
+            )
+            self.gemini_model_entry.grid(row=row, column=0, sticky="ew", **pad)
+            row += 1
+
             # Ollama model + detect
             ctk.CTkLabel(body, text="Ollama model").grid(row=row, column=0, sticky="w", padx=16)
             row += 1
@@ -10998,11 +11276,20 @@ if GUI_AVAILABLE:
             self.detect_btn.grid(row=0, column=1)
             row += 1
 
-            # Opt-in one-shot fallback (v1.38, notes_015 2.E): only after
-            # Claude exhausts retries with a genuine failure, and only once
-            # — this never nests a retry storm across two backends, and
-            # never runs the other way round (a local Ollama result is
-            # never re-sent to Claude).
+            # Opt-in one-shot fallbacks from Claude (v1.38 Ollama; v2.04 Gemini):
+            # only after Claude exhausts retries with a genuine failure, and
+            # never the other way round (local Ollama never ships text to a
+            # cloud provider).
+            self.fallback_to_gemini_var = ctk.BooleanVar(
+                value=bool(self._config.get("fallback_to_gemini", False))
+            )
+            ctk.CTkCheckBox(
+                body,
+                text="If Claude is unavailable, retry once with Gemini",
+                variable=self.fallback_to_gemini_var,
+            ).grid(row=row, column=0, sticky="w", **pad)
+            row += 1
+
             self.fallback_to_ollama_var = ctk.BooleanVar(
                 value=bool(self._config.get("fallback_to_ollama", False))
             )
@@ -11087,6 +11374,16 @@ if GUI_AVAILABLE:
                 body,
                 text="I understand Claude sends text to Anthropic",
                 variable=self.privacy_var,
+            ).grid(row=row, column=0, sticky="w", **pad)
+            row += 1
+
+            self.gemini_privacy_var = ctk.BooleanVar(
+                value=bool(self._config.get("gemini_privacy_ack", False))
+            )
+            ctk.CTkCheckBox(
+                body,
+                text="I understand Gemini sends text to Google",
+                variable=self.gemini_privacy_var,
             ).grid(row=row, column=0, sticky="w", **pad)
             row += 1
 
@@ -11838,12 +12135,15 @@ if GUI_AVAILABLE:
             self.detect_btn.configure(state="normal", text="Detect")
 
         def _save(self):
-            self._config["backend"] = self.backend_var.get()
+            self._config["backend"] = normalise_backend(self.backend_var.get())
             self._config["anthropic_api_key"] = self.key_entry.get().strip()
             self._config["anthropic_model"] = self.model_entry.get().strip() or DEFAULT_ANTHROPIC_MODEL
+            self._config["gemini_api_key"] = self.gemini_key_entry.get().strip()
+            self._config["gemini_model"] = self.gemini_model_entry.get().strip() or DEFAULT_GEMINI_MODEL
             self._config["ollama_model"] = self.ollama_entry.get().strip() or DEFAULT_OLLAMA_MODEL
             self._config["protect_placeholders"] = bool(self.protect_var.get())
             self._config["privacy_ack"] = bool(self.privacy_var.get())
+            self._config["gemini_privacy_ack"] = bool(self.gemini_privacy_var.get())
             self._config["save_local_history"] = bool(self.history_var.get())
             self._config["max_input_chars"] = coerce_positive_int(
                 self.max_input_entry.get().strip(), DEFAULT_MAX_INPUT_CHARS
@@ -11856,6 +12156,7 @@ if GUI_AVAILABLE:
             self._config["preserve_speech_pitch"] = bool(self.preserve_pitch_var.get())
             self._config["always_on_top"] = bool(self.always_on_top_var.get())
             self._config["french_typography"] = bool(self.french_typography_var.get())
+            self._config["fallback_to_gemini"] = bool(self.fallback_to_gemini_var.get())
             self._config["fallback_to_ollama"] = bool(self.fallback_to_ollama_var.get())
             self._config["stream_responses"] = bool(self.stream_responses_var.get())
             self._config["keep_as_is_terms"] = normalise_keep_as_is_terms(
@@ -14663,7 +14964,7 @@ if GUI_AVAILABLE:
             ctk.CTkLabel(top, text="Backend").grid(row=0, column=col, padx=(10, 4), pady=6)
             col += 1
             ctk.CTkSegmentedButton(
-                top, values=["anthropic", "ollama"], variable=self.backend_var,
+                top, values=list(BACKENDS), variable=self.backend_var,
                 command=self._on_toolbar_change,
             ).grid(row=0, column=col, padx=4, pady=6)
             col += 1
@@ -19452,6 +19753,43 @@ if GUI_AVAILABLE:
                     save_config(self.config_data)
                 except ConfigError:
                     pass
+            elif snapshot.get("backend") == "gemini" and not snapshot.get("gemini_privacy_ack"):
+                proceed = messagebox.askokcancel(
+                    "Privacy notice",
+                    "Gemini processes text in the cloud, so the text you submit "
+                    "is sent to Google. Ollama, by contrast, keeps everything "
+                    "on this machine.\n\nContinue with Gemini?",
+                )
+                if not proceed:
+                    self._clear_quick_followup()
+                    return
+                self.config_data["gemini_privacy_ack"] = True
+                snapshot["gemini_privacy_ack"] = True
+                try:
+                    save_config(self.config_data)
+                except ConfigError:
+                    pass
+            if (
+                snapshot.get("backend") == "anthropic"
+                and snapshot.get("fallback_to_gemini")
+                and gemini_key_available(snapshot)
+                and not snapshot.get("gemini_privacy_ack")
+            ):
+                proceed_fb = messagebox.askokcancel(
+                    "Privacy notice",
+                    "Gemini fallback is enabled. If Claude is unavailable, text "
+                    "will be sent to Google via the Gemini API.\n\nAllow Gemini "
+                    "fallback?",
+                )
+                if proceed_fb:
+                    self.config_data["gemini_privacy_ack"] = True
+                    snapshot["gemini_privacy_ack"] = True
+                    try:
+                        save_config(self.config_data)
+                    except ConfigError:
+                        pass
+                else:
+                    snapshot["fallback_to_gemini"] = False
 
             self._request_id += 1
             rid = self._request_id
@@ -19650,6 +19988,51 @@ if GUI_AVAILABLE:
                              "You may see this notice again next time."
                     )
                     self.advisory.grid()
+            elif snapshot.get("backend") == "gemini" and not snapshot.get("gemini_privacy_ack"):
+                proceed = messagebox.askokcancel(
+                    "Privacy notice",
+                    "Gemini translates in the cloud, so the text you submit is "
+                    "sent to Google. Ollama, by contrast, keeps everything on "
+                    "this machine.\n\nContinue with Gemini?",
+                )
+                if not proceed:
+                    self._clear_quick_followup()
+                    return
+                self.config_data["gemini_privacy_ack"] = True
+                snapshot["gemini_privacy_ack"] = True
+                try:
+                    save_config(self.config_data)
+                except ConfigError:
+                    self.advisory.configure(
+                        text="Your privacy acknowledgement could not be saved. "
+                             "You may see this notice again next time."
+                    )
+                    self.advisory.grid()
+            if (
+                snapshot.get("backend") == "anthropic"
+                and snapshot.get("fallback_to_gemini")
+                and gemini_key_available(snapshot)
+                and not snapshot.get("gemini_privacy_ack")
+            ):
+                proceed_fb = messagebox.askokcancel(
+                    "Privacy notice",
+                    "Gemini fallback is enabled. If Claude is unavailable, text "
+                    "will be sent to Google via the Gemini API.\n\nAllow Gemini "
+                    "fallback?",
+                )
+                if proceed_fb:
+                    self.config_data["gemini_privacy_ack"] = True
+                    snapshot["gemini_privacy_ack"] = True
+                    try:
+                        save_config(self.config_data)
+                    except ConfigError:
+                        self.advisory.configure(
+                            text="Your privacy acknowledgement could not be saved. "
+                                 "You may see this notice again next time."
+                        )
+                        self.advisory.grid()
+                else:
+                    snapshot["fallback_to_gemini"] = False
 
             self._request_id += 1
             rid = self._request_id
