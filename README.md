@@ -599,10 +599,17 @@ Optional: **"If Claude is unavailable, retry once with local Ollama"**
 exhausts its retries, if a local model is configured — never the other
 way round. A short advisory says so on the result when it happens.
 
+Optional: **"Stream main translation as it arrives (opt-in)"** (v1.98,
+Settings, off by default) streams Claude (SSE) and Ollama (NDJSON) main
+translations over standard-library `urllib`, showing a live preview of the
+main translation while keeping strict final JSON validation on delivery and
+allowing fast mid-generation cancellation via **Clear**.
+
 ### Ollama (local, privacy-first)
 
-Talks to `http://localhost:11434` using `/api/chat` with `stream: false` and
-`format: "json"`. The Settings **Detect** button lists locally installed models
+Talks to `http://localhost:11434` using `/api/chat` with `format: "json"`
+(`stream: false` by default, or `stream: true` when opt-in streaming is
+enabled). The Settings **Detect** button lists locally installed models
 via `/api/tags`.
 
 > **Note on local quality.** Local models vary a lot in French quality and in

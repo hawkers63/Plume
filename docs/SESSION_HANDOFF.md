@@ -18,9 +18,9 @@ and Codex CLI. Update it at the end of every session.
 - **Checked live (Tk mainloop, scratch config, stubbed SSE stream):** verified live incremental preview in `primary_text`, clean final contract delivery, `_stream_preview_rid` cleanup, and Settings dialog loading `stream_responses_var`. Real `C:\Plume\plume_config.json` mtime verified unchanged (`2026-12-16 23:26:48`).
 - **Not checked:** live streaming against Anthropic/Ollama servers over a real network, visual layout of Settings with the extra checkbox at 480 px width, or a rebuilt v1.98 exe (`C:\Plume\dist\Plume.exe` stays on v1.97).
 - **Known limitations:** streaming is opt-in (`False` by default) and applies to main translations only (Correct English, Quick compose, Quick replies, Watch and OCR clean-up stay on non-streaming `_http_post_json`). If a model outputs `"variations"` before `"main_translation"` in JSON key order, the live preview starts later (final delivery is unaffected).
-- **Questions for Mark:** would you like to push `v1.98`, rebuild `dist\Plume.exe` for `v1.98`, and tag/release it once CI is green?
-- **Files:** `plume.py`, `plume_config.example.json`, `tests/test_v198_streaming.py` (new), version assertions in `tests/test_translator_logic.py` and `tests/test_v191`–`v197`, `CHANGELOG.md`, `ROADMAP.md`, `docs/SESSION_HANDOFF.md`. Local only (not staged): `docs/SESSION_HANDOFF_ARCHIVE.md` (`v1.93` entry moved there).
-- **Branch:** `main`, one local commit, not pushed.
+- **Questions for Mark:** confirm approval to tag `v1.98` and publish the GitHub release (and whether to rebuild/attach `dist\Plume.exe` for `v1.98`).
+- **Files:** `plume.py`, `plume_config.example.json`, `tests/test_v198_streaming.py` (new), version assertions in `tests/test_translator_logic.py` and `tests/test_v191`–`v197`, `CHANGELOG.md`, `README.md`, `ROADMAP.md`, `docs/SESSION_HANDOFF.md`. Local only (not staged): `docs/SESSION_HANDOFF_ARCHIVE.md` (`v1.93` entry moved there).
+- **Branch:** `main`, pushed to `origin/main` (feature commit `f2a9c44` + docs sync); tag `v1.98` and GitHub release awaiting Mark's approval.
 
 ---
 
