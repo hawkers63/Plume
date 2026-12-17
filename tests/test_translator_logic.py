@@ -1757,7 +1757,7 @@ class TestBackendHardening(unittest.TestCase):
                 return self_inner
             def __exit__(self_inner, *a):
                 return False
-            def read(self_inner):
+            def read(self_inner, size=-1):
                 return b"[]"  # a JSON list, not an object
         with mock.patch("urllib.request.urlopen", return_value=_Resp()):
             with self.assertRaises(plume.BackendError):
@@ -6763,7 +6763,7 @@ class TestPitchPreservingSpeechWiring(_SourceGuards, unittest.TestCase):
         self.assertIn('preserve_pitch=bool(self.config_data.get("preserve_speech_pitch"))', body)
 
     def test_app_version(self):
-        self.assertEqual(plume.APP_VERSION, "1.95")
+        self.assertEqual(plume.APP_VERSION, "1.96")
 
 
 class _TempFiles:
@@ -7524,7 +7524,7 @@ class TestStrictJsonV180(_TempFiles, unittest.TestCase):
             def __init__(self, data):
                 self.data = data
 
-            def read(self):
+            def read(self, size=-1):
                 return self.data
 
             def __enter__(self):

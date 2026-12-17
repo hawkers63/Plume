@@ -116,7 +116,7 @@ except Exception:  # pragma: no cover
 # ===========================================================================
 
 APP_NAME = "Plume"
-APP_VERSION = "1.95"
+APP_VERSION = "1.96"
 APP_TITLE = "Plume \u2014 French \u2194 English conversation helper"
 # Ensure this release metadata aligns with COPYRIGHT and LICENSE.
 APP_COPYRIGHT = (
@@ -2469,6 +2469,20 @@ HTTP_BACKOFF_CAP = 8.0
 # Bounds the successful-response read (v1.38, notes_014 G): a malfunctioning
 # backend sending an unbounded body must not be read fully into memory.
 HTTP_MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+# v1.96 (notes_036 Proposal 6): Ollama's model list is small; read at most
+# this much of it, and try twice before giving up on a transient failure.
+HTTP_MAX_TAGS_BYTES = 512 * 1024
+OLLAMA_LIST_ATTEMPTS = 2
+# Per-backend outage cooldown for Watch: after this many failed requests in a
+# row (each already retried), Watch pauses for 30 s, doubling to 120 s while
+# the backend keeps failing, and resumes by itself. A manual Translate or
+# Quick compose is never held back, and any success clears it at once.
+CIRCUIT_FAILURE_THRESHOLD = 3
+CIRCUIT_BASE_COOLDOWN_S = 30.0
+CIRCUIT_MAX_COOLDOWN_S = 120.0
+# Server-requested waits get up to this much extra, so two callers that were
+# told the same delay do not retry in the same instant.
+RETRY_AFTER_JITTER_S = 0.15
 
 # One-shot Text-to-Speech only (not the Conversational-AI agent API): "read
 # this exact text aloud", nothing more.
@@ -7423,31 +7437,42 @@ class BackendError(Exception):
     """
 
 
-def _backoff_delay(attempt, retry_after=None) -> float:
+def _backoff_delay(attempt, retry_after=None, retry_after_ms=None) -> float:
     """Seconds to wait before the next attempt. *attempt* is 0-based.
 
-    A Retry-After header (numeric seconds or an HTTP-date, per RFC 9110)
-    is treated as a genuine server-requested minimum and returned as-is,
+    A server-requested wait is treated as a genuine minimum and returned
     uncapped: shortening it would defeat its purpose, and whether it fits
     the caller's retry-wait budget is _http_post_json's decision, not this
-    function's. Otherwise, exponential backoff from HTTP_BACKOFF_BASE,
-    with up to 25% jitter applied *inside* the HTTP_BACKOFF_CAP ceiling
-    (not added on top of it), so the exponential path never exceeds the
-    cap; concurrent retries still do not all land together.
+    function's. Accepted, most precise first (v1.96): a retry-after-ms
+    header (whole milliseconds), then Retry-After as whole seconds (returned
+    exactly), decimal seconds ("1.5") or an HTTP-date. The millisecond,
+    decimal and (future) date forms get up to RETRY_AFTER_JITTER_S extra.
+    Otherwise, exponential backoff from HTTP_BACKOFF_BASE, with up to 25%
+    jitter applied *inside* the HTTP_BACKOFF_CAP ceiling (not added on top
+    of it), so the exponential path never exceeds the cap; concurrent
+    retries still do not all land together.
     """
+    rng = secrets.SystemRandom()
+    if isinstance(retry_after_ms, str):
+        value = retry_after_ms.strip()
+        if re.fullmatch(r"[0-9]{1,9}", value):
+            return float(value) / 1000.0 + rng.uniform(0.0, RETRY_AFTER_JITTER_S)
     if isinstance(retry_after, str):
         value = retry_after.strip()
         if re.fullmatch(r"[0-9]{1,9}", value):
             return float(value)
+        if re.fullmatch(r"[0-9]{1,9}\.[0-9]{1,3}", value):
+            return float(value) + rng.uniform(0.0, RETRY_AFTER_JITTER_S)
         try:
             when = parsedate_to_datetime(value)
             if when.tzinfo is None:
                 when = when.replace(tzinfo=timezone.utc)
-            return max(0.0, (when - datetime.now(timezone.utc)).total_seconds())
+            delta = max(0.0, (when - datetime.now(timezone.utc)).total_seconds())
+            return delta + (rng.uniform(0.0, RETRY_AFTER_JITTER_S) if delta else 0.0)
         except (TypeError, ValueError, OverflowError):
             pass  # Not a recognised Retry-After shape; fall through.
     ceiling = min(HTTP_BACKOFF_CAP, HTTP_BACKOFF_BASE * (2 ** attempt))
-    return secrets.SystemRandom().uniform(ceiling * 0.75, ceiling)
+    return rng.uniform(ceiling * 0.75, ceiling)
 
 
 # Transient response failures worth retrying alongside TimeoutError/OSError.
@@ -7455,7 +7480,18 @@ def _backoff_delay(attempt, retry_after=None) -> float:
 # (it descends from http.client.HTTPException), so it needs listing here
 # explicitly or a genuinely transient dropped-mid-response failure would
 # surface as an unretried "unexpected error" instead.
-_TRANSIENT_RESPONSE_ERRORS = (TimeoutError, OSError, http.client.IncompleteRead)
+# v1.96: BadStatusLine (a dropped keep-alive or proxy header) and
+# ResponseNotReady are HTTPException subclasses too, not OSErrors.
+_TRANSIENT_RESPONSE_ERRORS = (
+    TimeoutError, OSError, http.client.IncompleteRead,
+    http.client.BadStatusLine, http.client.ResponseNotReady,
+)
+
+
+def _transient(error):
+    """Mark a BackendError as a temporary outage (what the circuit counts)."""
+    error.transient = True
+    return error
 
 
 def _server_forbids_retry(headers) -> bool:
@@ -7500,16 +7536,20 @@ def _make_retry_waiter(service_name, attempts, max_retry_wait, cancel_event=None
     """
     waited = 0.0
 
-    def wait_or_give_up(attempt, retry_after=None, reason="network"):
+    def wait_or_give_up(attempt, retry_after=None, reason="network",
+                        retry_after_ms=None):
         nonlocal waited
         if cancel_event is not None and cancel_event.is_set():
             raise BackendError("The request was cancelled.")
-        delay = _backoff_delay(attempt, retry_after)
+        if retry_after_ms is None:
+            delay = _backoff_delay(attempt, retry_after)
+        else:
+            delay = _backoff_delay(attempt, retry_after, retry_after_ms)
         if delay > max_retry_wait - waited:
-            raise BackendError(
+            raise _transient(BackendError(
                 "{} needs a longer pause than this app allows. Please retry "
                 "later.".format(service_name)
-            )
+            ))
         if on_retry is not None:
             try:
                 on_retry(attempt + 2, attempts)
@@ -7529,7 +7569,23 @@ def _make_retry_waiter(service_name, attempts, max_retry_wait, cancel_event=None
     return wait_or_give_up
 
 
-def _http_post_json(url, payload, headers, timeout, service_name="backend",
+def _http_post_json(*args, circuit_key=None, **kwargs):
+    """_http_post_json_core, and with *circuit_key* ("anthropic", "ollama")
+    feed BACKEND_CIRCUIT: a success clears the backend's failures, a
+    temporary outage (retries used up, a long Retry-After, a dropped
+    connection) counts as one failure (v1.96). Nothing else changes."""
+    try:
+        result = _http_post_json_core(*args, **kwargs)
+    except BackendError as exc:
+        if circuit_key and getattr(exc, "transient", False):
+            BACKEND_CIRCUIT.record_transient_failure(circuit_key)
+        raise
+    if circuit_key:
+        BACKEND_CIRCUIT.record_success(circuit_key)
+    return result
+
+
+def _http_post_json_core(url, payload, headers, timeout, service_name="backend",
                      max_attempts=HTTP_MAX_ATTEMPTS, retryable_codes=None,
                      max_retry_wait=30.0, cancel_event=None, on_retry=None,
                      on_retry_detail=None, fail_fast_connection_refused=False):
@@ -7610,11 +7666,12 @@ def _http_post_json(url, payload, headers, timeout, service_name="backend",
             break
         except urllib.error.HTTPError as exc:
             # HTTPError is a subclass of URLError, so it must be caught first.
-            retry_after = None
+            retry_after = retry_after_ms = None
             try:
                 retry_after = exc.headers.get("Retry-After")
+                retry_after_ms = exc.headers.get("retry-after-ms")
             except Exception:
-                retry_after = None
+                retry_after = retry_after_ms = None
             may_retry = _http_retry_allowed(exc.code, exc.headers, codes)
             # Release the connection without draining a potentially unbounded
             # error body into memory (v1.38, notes_014 G) — retrying must not
@@ -7624,9 +7681,13 @@ def _http_post_json(url, payload, headers, timeout, service_name="backend",
             except Exception:
                 pass
             if may_retry and attempt < attempts - 1:
-                wait_or_give_up(attempt, retry_after, retry_reason_for_code(exc.code))
+                wait_or_give_up(attempt, retry_after, retry_reason_for_code(exc.code),
+                                retry_after_ms)
                 continue
-            raise BackendError(_friendly_http_message(exc.code, service_name))
+            failure = BackendError(_friendly_http_message(exc.code, service_name))
+            if exc.code in codes or exc.code in (408, 429) or exc.code >= 500:
+                _transient(failure)
+            raise failure
         except ssl.SSLError:
             # A certificate/handshake failure will not resolve itself on
             # retry, and retrying it could mask a genuine MITM condition.
@@ -7653,7 +7714,7 @@ def _http_post_json(url, payload, headers, timeout, service_name="backend",
             if attempt < attempts - 1:
                 wait_or_give_up(attempt, None, "network")
                 continue
-            raise BackendError(last_network_message)
+            raise _transient(BackendError(last_network_message))
         except _TRANSIENT_RESPONSE_ERRORS:
             last_network_message = (
                 "The translation backend did not respond in time. Please try again."
@@ -7661,7 +7722,7 @@ def _http_post_json(url, payload, headers, timeout, service_name="backend",
             if attempt < attempts - 1:
                 wait_or_give_up(attempt, None, "timeout")
                 continue
-            raise BackendError(last_network_message)
+            raise _transient(BackendError(last_network_message))
     else:  # pragma: no cover - defensive; every branch above raises or continues
         raise BackendError(
             last_network_message
@@ -7671,6 +7732,64 @@ def _http_post_json(url, payload, headers, timeout, service_name="backend",
         return strict_json_loads(body)
     except (ValueError, RecursionError):
         raise BackendError("The backend returned a response that could not be read.")
+
+
+class BackendCircuitBreaker:
+    """In-memory outage cooldown per backend (v1.96). Thread-safe; the clock
+    is injectable for tests. Nothing here is saved or sent anywhere."""
+
+    def __init__(self, clock=time.monotonic, threshold=CIRCUIT_FAILURE_THRESHOLD,
+                 base_cooldown=CIRCUIT_BASE_COOLDOWN_S,
+                 max_cooldown=CIRCUIT_MAX_COOLDOWN_S):
+        self._clock = clock
+        self._threshold = max(1, int(threshold))
+        self._base = float(base_cooldown)
+        self._max = float(max_cooldown)
+        self._lock = threading.Lock()
+        self._state = {}  # backend -> {"failures", "until", "trips"}
+
+    def remaining_cooldown(self, backend) -> float:
+        """Seconds Watch should keep waiting for *backend* (0 = go ahead)."""
+        with self._lock:
+            entry = self._state.get(backend)
+            return max(0.0, entry["until"] - self._clock()) if entry else 0.0
+
+    def record_success(self, backend) -> None:
+        with self._lock:
+            self._state.pop(backend, None)
+
+    def record_transient_failure(self, backend) -> float:
+        """Count one failed request; the new cooldown in seconds (0 if the
+        threshold is not reached yet). Each failure past the threshold
+        doubles the cooldown up to the maximum."""
+        with self._lock:
+            entry = self._state.setdefault(
+                backend, {"failures": 0, "until": 0.0, "trips": 0})
+            entry["failures"] += 1
+            if entry["failures"] < self._threshold:
+                return 0.0
+            cooldown = min(self._max, self._base * (2 ** entry["trips"]))
+            entry["trips"] += 1
+            entry["until"] = self._clock() + cooldown
+            return cooldown
+
+    def reset(self) -> None:
+        with self._lock:
+            self._state.clear()
+
+
+BACKEND_CIRCUIT = BackendCircuitBreaker()
+
+
+def format_circuit_status(remaining) -> str:
+    """Watch's quiet status while Claude is cooling down (v1.96); fixed
+    wording, never any chat text."""
+    try:
+        seconds = max(1, int(math.ceil(float(remaining))))
+    except (TypeError, ValueError, OverflowError):
+        seconds = 1
+    return "Watch paused: Claude is not responding. Trying again in {} s".format(
+        seconds)
 
 
 def _reason_text(exc) -> str:
@@ -7731,6 +7850,7 @@ def call_anthropic(config_snapshot, system_prompt, user_text):
         cancel_event=config_snapshot.get("_cancel_event"),
         on_retry=config_snapshot.get("_on_retry"),
         on_retry_detail=config_snapshot.get("_on_retry_detail"),
+        circuit_key="anthropic",
     )
     return _anthropic_text_from_response(data)
 
@@ -7774,7 +7894,7 @@ def call_ollama(config_snapshot, system_prompt, user_text):
             cancel_event=config_snapshot.get("_cancel_event"),
             on_retry=config_snapshot.get("_on_retry"),
             on_retry_detail=config_snapshot.get("_on_retry_detail"),
-            fail_fast_connection_refused=True,
+            fail_fast_connection_refused=True, circuit_key="ollama",
         )
     except BackendError as exc:
         # Give a more specific hint for the common "Ollama not running" case.
@@ -7805,20 +7925,46 @@ def _ollama_text_from_response(data) -> str:
 
 
 def list_ollama_models(base_url=OLLAMA_BASE_URL):
-    """Return the names of locally installed Ollama models."""
+    """Return the names of locally installed Ollama models.
+
+    v1.96: reads at most HTTP_MAX_TAGS_BYTES, and tries OLLAMA_LIST_ATTEMPTS
+    times when the failure looks temporary (a timeout, a dropped connection
+    or a 408/429/5xx); Ollama not running is reported at once."""
     url = base_url + OLLAMA_TAGS_PATH
-    request = urllib.request.Request(url, method="GET")
-    try:
-        with urllib.request.urlopen(request, timeout=15) as response:
-            data = strict_json_loads(response.read().decode("utf-8"))
-    except urllib.error.URLError:
-        raise BackendError(
-            "Could not reach Ollama on {}. Is it running?".format(base_url)
-        )
-    except (ValueError, OSError, RecursionError):
-        raise BackendError("Ollama returned a model list that could not be read.")
+    unreadable = "Ollama returned a model list that could not be read."
+    data = None
+    for attempt in range(OLLAMA_LIST_ATTEMPTS):
+        last = attempt == OLLAMA_LIST_ATTEMPTS - 1
+        request = urllib.request.Request(url, method="GET")
+        try:
+            with urllib.request.urlopen(request, timeout=15) as response:
+                raw = response.read(HTTP_MAX_TAGS_BYTES + 1)
+            if len(raw) > HTTP_MAX_TAGS_BYTES:
+                raise BackendError("Ollama's model list is too large to read.")
+            data = strict_json_loads(raw.decode("utf-8"))
+            break
+        except urllib.error.HTTPError as exc:
+            if not last and (exc.code in HTTP_RETRYABLE_CODES or exc.code in (408, 529)):
+                time.sleep(_backoff_delay(attempt))
+                continue
+            raise BackendError(_friendly_http_message(exc.code, "Ollama"))
+        except urllib.error.URLError as exc:
+            if (not last and not isinstance(exc.reason, ConnectionRefusedError)
+                    and isinstance(exc.reason, (TimeoutError, OSError))):
+                time.sleep(_backoff_delay(attempt))
+                continue
+            raise BackendError(
+                "Could not reach Ollama on {}. Is it running?".format(base_url))
+        except (TimeoutError, http.client.IncompleteRead,
+                http.client.BadStatusLine, http.client.ResponseNotReady):
+            if not last:
+                time.sleep(_backoff_delay(attempt))
+                continue
+            raise BackendError(unreadable)
+        except (ValueError, OSError, RecursionError):
+            raise BackendError(unreadable)
     if not isinstance(data, dict):
-        raise BackendError("Ollama returned a model list that could not be read.")
+        raise BackendError(unreadable)
     names = []
     for model in data.get("models", []):
         name = model.get("name") if isinstance(model, dict) else None
@@ -11533,17 +11679,55 @@ if GUI_AVAILABLE:
         def set_busy(self, text):
             """Lock the entry while Claude works; Esc still cancels."""
             self._busy = True
+            self._busy_text = text
             try:
                 self.entry.configure(state="disabled")
                 self.status.configure(text=text)
             except tk.TclError:  # pragma: no cover - closing
                 pass
 
+        def show_retry(self, status_for, seconds):
+            """Count down a retry wait on the status line (v1.96).
+            *status_for(n)* gives the text for n seconds left; when the wait
+            is over the busy text comes back. A newer retry replaces it."""
+            self._stop_countdown()
+            if self._closed:
+                return
+            try:
+                left = max(0, int(math.ceil(float(seconds))))
+            except (TypeError, ValueError, OverflowError):
+                left = 0
+
+            def tick(remaining):
+                self._countdown_id = None
+                if self._closed:
+                    return
+                try:
+                    if remaining <= 0:
+                        self.status.configure(text=getattr(self, "_busy_text", self.HINT))
+                        return
+                    self.status.configure(text=status_for(remaining))
+                    self._countdown_id = self.after(1000, tick, remaining - 1)
+                except tk.TclError:  # pragma: no cover - closing
+                    pass
+
+            tick(left)
+
+        def _stop_countdown(self):
+            pending = getattr(self, "_countdown_id", None)
+            self._countdown_id = None
+            if pending is not None:
+                try:
+                    self.after_cancel(pending)
+                except tk.TclError:  # pragma: no cover - closing
+                    pass
+
         def close(self):
             """Idempotent: withdraw and destroy the bar."""
             if self._closed:
                 return
             self._closed = True
+            self._stop_countdown()
             try:
                 self.withdraw()
                 self.destroy()
@@ -14947,6 +15131,13 @@ if GUI_AVAILABLE:
             cid = self._compose_id
             bar.set_busy("Translating to French\u2026  (Esc cancels)")
 
+            def on_retry_detail(attempt, attempts, reason, wait):
+                # Worker thread: hand the countdown to the Tk thread (v1.96).
+                self._capture_post(lambda: self._compose_retry(
+                    cid, attempt, attempts, reason, wait))
+
+            snapshot["_on_retry_detail"] = on_retry_detail
+
             def worker():
                 try:
                     payload = ("ok", quick_compose(snapshot, text, tone, **extra))
@@ -14958,6 +15149,16 @@ if GUI_AVAILABLE:
                 self._capture_post(lambda: self._compose_delivered(cid, payload))
 
             threading.Thread(target=worker, daemon=True).start()
+
+        def _compose_retry(self, cid, attempt, attempts, reason, wait):
+            """Show a retry wait on the open Quick compose bar (v1.96)."""
+            bar = self._compose_bar
+            if cid != self._compose_id or bar is None:
+                return
+            bar.show_retry(
+                lambda left: format_retry_status(
+                    "Claude API", attempt, attempts, reason, left) + "  (Esc cancels)",
+                wait)
 
         def _compose_delivered(self, cid, payload):
             if cid != self._compose_id:
@@ -15515,6 +15716,17 @@ if GUI_AVAILABLE:
                 return
             if self._watch_fuse_blown(notice=True):
                 return
+            # v1.96: while Claude keeps failing, wait quietly (no capture, no
+            # request, no error banner) and carry on by itself afterwards.
+            remaining = BACKEND_CIRCUIT.remaining_cooldown("anthropic")
+            if remaining > 0:
+                self._watch_cooling = True
+                self._refresh_status(state=format_circuit_status(remaining))
+                self._schedule_watch_tick(wid)
+                return
+            if getattr(self, "_watch_cooling", False):
+                self._watch_cooling = False
+                self._refresh_status(state=self._watch_state_text())
             area = self._capture_area()
             if area is None:
                 self._stop_watch()
@@ -15602,6 +15814,10 @@ if GUI_AVAILABLE:
             tone = coerce_reply_tone(self.config_data.get("reply_tone"))
             snapshot["_cancel_event"] = self._new_http_cancel()
             snapshot["_thread"] = self._thread_context(chosen)  # v1.89
+            # v1.96: show retry progress in the status bar, as Translate does.
+            snapshot["_on_retry_detail"] = (
+                lambda n, m, reason, wait, _w=wid: self._schedule_watch_retry(
+                    _w, n, m, reason, wait))
 
             def reply_worker():
                 try:
@@ -15625,6 +15841,12 @@ if GUI_AVAILABLE:
 
             threading.Thread(target=reply_worker, daemon=True).start()
 
+        def _schedule_watch_retry(self, wid, attempt, attempts, reason, wait):
+            """Worker-thread-safe retry line for Watch's status bar (v1.96)."""
+            if wid == self._watch_id and self._watch_active:
+                self._schedule_status(format_retry_status(
+                    "Claude API", attempt, attempts, reason, wait))
+
         def _watch_reply_delivered(self, wid, french_text, payload):
             self._watch_busy = False
             if wid != self._watch_id or not self._watch_active:
@@ -15645,6 +15867,7 @@ if GUI_AVAILABLE:
                 self._show_quick_reply_banner(
                     QUICK_REPLY_FAILED_HEADER, body_text=data
                 )
+                self._refresh_status(state=self._watch_state_text())
             self._schedule_watch_tick(wid)
 
         def _watch_state_text(self) -> str:

@@ -12,6 +12,14 @@ This file was started on 22 November 2026 from the git commit subjects on
 
 ## [Unreleased]
 
+## [1.96] - 2026-12-17
+
+- **More dropped connections are retried:** a dropped keep-alive or proxy header (`BadStatusLine`, `ResponseNotReady`) is now retried like a timeout instead of surfacing as an unexpected error.
+- **Retry-After:** decimal seconds ("1.5") and the `retry-after-ms` header are honoured, with up to 150 ms of jitter so two callers told the same delay do not retry together. Whole seconds are still waited exactly.
+- **Ollama model list:** Detect models reads at most 512 KB and tries twice on a timeout, a dropped connection or a 408/429/5xx. Ollama not running is still reported at once.
+- **Watch pauses during an outage:** after three failed Claude requests in a row (each already retried), Watch stops capturing and asking for 30 s, then 60 s, then 120 s while Claude keeps failing, and carries on by itself. The status bar says "Watch paused: Claude is not responding. Trying again in N s". A manual Translate or Quick compose is never held back, and any success clears the pause at once.
+- **Retry progress:** Quick compose counts down a retry wait on its status line ("Retrying Claude API (2 of 4): HTTP 429 (rate limited), waiting 2 s…"), and Watch shows retry progress in the status bar.
+
 ## [1.95] - 2026-12-16
 
 - **Proofreading diff:** after **Correct English then translate** changed your English, **Export diff** now starts with your corrections as a word diff (`~~recieve~~ **receive**`), then the usual line comparison of the corrected English with the translation. With no correction the file is exactly what it was before.
