@@ -116,7 +116,7 @@ except Exception:  # pragma: no cover
 # ===========================================================================
 
 APP_NAME = "Plume"
-APP_VERSION = "1.94"
+APP_VERSION = "1.95"
 APP_TITLE = "Plume \u2014 French \u2194 English conversation helper"
 # Ensure this release metadata aligns with COPYRIGHT and LICENSE.
 APP_COPYRIGHT = (
@@ -4343,7 +4343,198 @@ def export_current_result_markdown(source_text, result, situation="") -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
-def export_translation_diff(source_text: str, translation: str) -> str:
+# --- Comparisons: inline word diffs and Copy diff as HTML (v1.95) ----------
+# notes_036 Proposal 5. A word diff only means something between two texts in
+# the same language, so it is used for Correct English's proofreading (your
+# English before and after); source against translation keeps the line diff.
+DIFF_STYLES = ("unified", "inline", "both")
+# The result card's Export diff menu (v1.95): one control, two actions, so
+# the full button row keeps its width at the 1000x600 minimum.
+DIFF_MENU_PLACEHOLDER = "Export diff"  # the arrow marks it as a menu
+DIFF_MENU_SAVE = "Save as Markdown\u2026"
+DIFF_MENU_COPY_HTML = "Copy as HTML"
+COPIED_HTML_STATUS = "Copied as HTML."
+COPIED_PLAIN_STATUS = "Copied as plain text."
+_DIFF_CROSS_LANGUAGE_NOTE = (
+    "Textual comparison across languages; not an assessment of "
+    "translation accuracy. Line endings are normalised for display; a "
+    "difference only in the final trailing newline is not shown."
+)
+_DIFF_PROOFREAD_INTRO = (
+    "Your English before and after Correct English, then the corrected "
+    "English beside the selected translation. Line endings are normalised "
+    "for display."
+)
+_DIFF_PROOFREAD_LEGEND = (
+    "Removed words are struck through (~~like this~~) and added words are "
+    "bold (**like this**). Whitespace-only changes are not marked."
+)
+# Words keep their elisions and contractions ("l'ami", "aujourd'hui",
+# "don't"), so a correction shows whole words; each punctuation mark and
+# each run of whitespace is its own token.
+_DIFF_TOKEN_RE = re.compile(r"\s+|\w+(?:['\u2019]\w+)*|[^\w\s]", re.UNICODE)
+# Past this many tokens a side, the texts are shown as one replacement
+# rather than risk a slow word match on the Tk thread.
+INLINE_DIFF_MAX_TOKENS = 6000
+_DIFF_DEL_STYLE = "color:#b91c1c;background:#fee2e2;text-decoration:line-through;"
+_DIFF_INS_STYLE = ("color:#166534;background:#dcfce7;font-weight:600;"
+                   "text-decoration:none;")
+
+
+def _normalise_newlines(text) -> str:
+    text = text if isinstance(text, str) else ""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _diff_tokens(text) -> list:
+    return _DIFF_TOKEN_RE.findall(_normalise_newlines(text))
+
+
+def proofreading_changed(before, after) -> bool:
+    """True when Correct English changed more than whitespace. A blank
+    *before* means there was no correction, so it is never a change."""
+    words_before = _normalise_newlines(before).split()
+    if not words_before:
+        return False
+    return words_before != _normalise_newlines(after).split()
+
+
+def inline_diff_segments(before, after) -> list:
+    """[(tag, old, new)] word-level changes from *before* to *after*: tag is
+    "equal" (old == new) or "change". A lone space between two changes is
+    folded into them, so a rewritten phrase reads as one change."""
+    a, b = _diff_tokens(before), _diff_tokens(after)
+    if max(len(a), len(b)) > INLINE_DIFF_MAX_TOKENS:
+        raw = [("change", "".join(a), "".join(b))]
+    else:
+        raw = []
+        matcher = difflib.SequenceMatcher(None, a, b, autojunk=False)
+        for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+            raw.append(("equal" if tag == "equal" else "change",
+                        "".join(a[i1:i2]), "".join(b[j1:j2])))
+    merged = []
+    index = 0
+    while index < len(raw):
+        tag, old, new = raw[index]
+        if (tag == "equal" and merged and merged[-1][0] == "change"
+                and index + 1 < len(raw) and raw[index + 1][0] == "change"
+                and not old.strip() and "\n" not in old):
+            _ptag, pold, pnew = merged.pop()
+            _ntag, nold, nnew = raw[index + 1]
+            merged.append(("change", pold + old + nold, pnew + new + nnew))
+            index += 2
+            continue
+        if tag == "change" and merged and merged[-1][0] == "change":
+            _ptag, pold, pnew = merged.pop()
+            merged.append(("change", pold + old, pnew + new))
+        else:
+            merged.append((tag, old, new))
+        index += 1
+    return merged
+
+
+def _render_inline_diff(before, after, escape, mark_del, mark_ins) -> str:
+    """Shared renderer: unchanged text through *escape*; each changed line
+    piece through *mark_del* / *mark_ins*, its surrounding spaces outside
+    the marks. A change on whitespace alone keeps the new whitespace."""
+    def marked(chunk, mark):
+        pieces = []
+        for piece in chunk.split("\n"):
+            core = piece.strip()
+            if not core:
+                pieces.append(piece)
+                continue
+            lead = piece[:len(piece) - len(piece.lstrip())]
+            trail = piece[len(piece.rstrip()):]
+            pieces.append(lead + mark(core) + trail)
+        return "\n".join(pieces)
+
+    out = []
+    for tag, old, new in inline_diff_segments(before, after):
+        if tag == "equal":
+            out.append(escape(old))
+            continue
+        if not old.strip() and not new.strip():
+            out.append(escape(new))
+            continue
+        if old.strip():
+            out.append(marked(old.rstrip() if new.strip() else old, mark_del))
+            if new.strip():
+                out.append(" ")
+        if new.strip():
+            out.append(marked(new.lstrip() if old.strip() else new, mark_ins))
+    return "".join(out)
+
+
+def _markdown_escape_inline(text: str) -> str:
+    return _MARKDOWN_SPECIAL.sub(r"\\\g<0>", text)
+
+
+def format_inline_word_diff_markdown(before, after) -> str:
+    """~~removed~~ and **added** words, as Markdown (v1.95). User text is
+    escaped, so its own asterisks or tildes can never open a mark; each
+    line is trimmed and guarded so it cannot become a list or heading."""
+    body = _render_inline_diff(
+        before, after, _markdown_escape_inline,
+        lambda core: "~~{}~~".format(_markdown_escape_inline(core)),
+        lambda core: "**{}**".format(_markdown_escape_inline(core)))
+    lines = []
+    for line in body.split("\n"):
+        line = line.strip()
+        if _MARKDOWN_LINE_START.match(line):
+            line = "\\" + line
+        else:
+            line = _MARKDOWN_LIST_NUMBER.sub(r"\1\\\2", line)
+        lines.append(line)
+    return "\n".join(lines).strip("\n")
+
+
+def format_inline_word_diff_html(before, after) -> str:
+    """The same changes as <del>/<ins> with inline colours, for pasting into
+    Word, Outlook, OneNote or a browser (v1.95). Everything is escaped."""
+    def esc(text):
+        return html.escape(text).replace("\n", "<br>")
+
+    body = _render_inline_diff(
+        before, after, esc,
+        lambda core: '<del style="{}">{}</del>'.format(_DIFF_DEL_STYLE, esc(core)),
+        lambda core: '<ins style="{}">{}</ins>'.format(_DIFF_INS_STYLE, esc(core)))
+    return "<p>{}</p>".format(body.replace("\n", "<br>"))
+
+
+def format_inline_word_diff_plain(before, after) -> str:
+    """The same changes as plain text: [-removed-] and {+added+} (the
+    git word-diff convention), for the clipboard's plain-text fallback."""
+    return _render_inline_diff(
+        before, after, lambda text: text,
+        lambda core: "[-{}-]".format(core),
+        lambda core: "{{+{}+}}".format(core))
+
+
+def _unified_diff_lines(before, after, from_label, to_label) -> list:
+    return list(difflib.unified_diff(
+        _normalise_newlines(before).splitlines(),
+        _normalise_newlines(after).splitlines(),
+        fromfile=from_label, tofile=to_label, lineterm="",
+    ))
+
+
+def _fenced_unified_diff(before, after, from_label, to_label) -> str:
+    """A fenced ```diff block, or "" when nothing differs."""
+    diff = _unified_diff_lines(before, after, from_label, to_label)
+    if not diff:
+        return ""
+    changes = "\n".join(diff)
+    fence = _diff_fence(changes)
+    return fence + "diff\n" + changes + "\n" + fence + "\n"
+
+
+def export_translation_diff(source_text: str, translation: str, *,
+                            style: str = "unified",
+                            title: str = "Translation comparison",
+                            note: str = _DIFF_CROSS_LANGUAGE_NOTE,
+                            from_label: str = "Submitted source",
+                            to_label: str = "Selected translation") -> str:
     """Markdown textual comparison of source vs. translation (v1.23).
 
     A source and its translation are different languages, so this is a
@@ -4352,23 +4543,88 @@ def export_translation_diff(source_text: str, translation: str) -> str:
     comparing; a difference only in the final trailing newline is not
     shown. The fence is sized longer than any backtick run already present
     in the diff, so the content can never break out of it.
+
+    v1.95: *style* "unified" (the default, byte-for-byte as before),
+    "inline" (~~removed~~ / **added** words) or "both"; an unknown style is
+    treated as "unified". *title*, *note* and the labels are Plume's own
+    fixed strings, never user text.
     """
-    normalise = lambda text: (text or "").replace("\r\n", "\n").replace("\r", "\n")
-    diff = list(difflib.unified_diff(
-        normalise(source_text).splitlines(), normalise(translation).splitlines(),
-        fromfile="Submitted source", tofile="Selected translation", lineterm="",
-    ))
-    header = (
-        "# Translation comparison\n\n"
-        "Textual comparison across languages; not an assessment of "
-        "translation accuracy. Line endings are normalised for display; a "
-        "difference only in the final trailing newline is not shown.\n\n"
-    )
-    if not diff:
+    style = style if style in DIFF_STYLES else "unified"
+    header = "# {}\n\n{}\n\n".format(markdown_safe(title), note)
+    block = _fenced_unified_diff(source_text, translation, from_label, to_label)
+    if not block:
         return header + "No textual differences.\n"
-    changes = "\n".join(diff)
-    fence = _diff_fence(changes)
-    return header + fence + "diff\n" + changes + "\n" + fence + "\n"
+    if style == "unified":
+        return header + block
+    out = (header + "## Word changes\n\n"
+           + format_inline_word_diff_markdown(source_text, translation) + "\n")
+    if style == "both":
+        out += "\n## Line changes\n\n" + block
+    return out
+
+
+def export_comparison_markdown(source_text, translation, pre_correction="") -> str:
+    """The Export diff file (v1.95). Without a Correct English change it is
+    exactly export_translation_diff's default. With one, it adds your
+    English corrections as a word diff, then the line comparison of the
+    corrected English with the selected translation."""
+    if not proofreading_changed(pre_correction, source_text):
+        return export_translation_diff(source_text, translation)
+    block = _fenced_unified_diff(
+        source_text, translation, "Submitted source", "Selected translation")
+    return "".join([
+        "# Translation comparison\n\n",
+        _DIFF_PROOFREAD_INTRO + "\n\n",
+        "## English corrections\n\n",
+        _DIFF_PROOFREAD_LEGEND + "\n\n",
+        format_inline_word_diff_markdown(pre_correction, source_text) + "\n\n",
+        "## Source and translation\n\n",
+        _DIFF_CROSS_LANGUAGE_NOTE + "\n\n",
+        block or "No textual differences.\n",
+    ])
+
+
+def format_unified_diff_html(before, after, from_label="Submitted source",
+                             to_label="Selected translation") -> str:
+    """A line diff as preformatted HTML: removed lines red, added green."""
+    diff = _unified_diff_lines(before, after, from_label, to_label)
+    if not diff:
+        return "<p>No textual differences.</p>"
+    rows = []
+    for line in diff:
+        if line.startswith(("---", "+++")):
+            style = "color:#475569;font-weight:600;"
+        elif line.startswith("@@"):
+            style = "color:#6b7280;"
+        elif line.startswith("-"):
+            style = "color:#b91c1c;background:#fee2e2;"
+        elif line.startswith("+"):
+            style = "color:#166534;background:#dcfce7;"
+        else:
+            style = ""
+        rows.append('<span style="{}">{}</span>'.format(style, html.escape(line)))
+    return ('<pre style="font-family:Consolas,\'Courier New\',monospace;">'
+            + "\n".join(rows) + "</pre>")
+
+
+def build_comparison_clipboard(source_text, translation, pre_correction="") -> tuple:
+    """(html_fragment, plain_text) for Copy diff as HTML (v1.95): the same
+    content as the Export diff file. Your English corrections (when Correct
+    English changed something) as a word diff, then the line comparison of
+    the source with the selected translation."""
+    html_parts, plain_parts = [], []
+    if proofreading_changed(pre_correction, source_text):
+        html_parts.append("<p><b>English corrections</b></p>")
+        html_parts.append(format_inline_word_diff_html(pre_correction, source_text))
+        plain_parts.append("English corrections\n"
+                           + format_inline_word_diff_plain(pre_correction, source_text))
+    lines = _unified_diff_lines(source_text, translation,
+                                "Submitted source", "Selected translation")
+    html_parts.append("<p><b>Source and translation</b></p>")
+    html_parts.append(format_unified_diff_html(source_text, translation))
+    plain_parts.append("Source and translation\n"
+                       + ("\n".join(lines) if lines else "No textual differences."))
+    return "\n".join(html_parts), "\n\n".join(plain_parts)
 
 
 # ===========================================================================
@@ -7837,6 +8093,36 @@ def _build_cf_html(html_fragment: str) -> bytes:
     return (header + html_prefix + html_fragment + html_suffix).encode("utf-8")
 
 
+# v1.95: another program (Clipboard History, Snipping Tool, an overlay) can
+# hold the clipboard for a moment. Retry OpenClipboard a few times, briefly:
+# at most 30 ms on the Tk thread, then fall back to plain text as before.
+CLIPBOARD_OPEN_ATTEMPTS = 3
+CLIPBOARD_OPEN_RETRY_DELAY = 0.015
+
+
+def _open_clipboard_with_retry(user32, hwnd, attempts=CLIPBOARD_OPEN_ATTEMPTS,
+                               delay=CLIPBOARD_OPEN_RETRY_DELAY,
+                               sleep=time.sleep) -> bool:
+    """OpenClipboard, retried *attempts* times with *delay* seconds between."""
+    for attempt in range(max(1, int(attempts))):
+        if user32.OpenClipboard(hwnd):
+            return True
+        if attempt < attempts - 1:
+            sleep(delay)
+    return False
+
+
+def format_plain_text_to_html(text) -> str:
+    """Plain text as HTML paragraphs (v1.95): a blank line starts a new
+    <p>; single line breaks become <br>. Everything is escaped."""
+    blocks = [block for block in re.split(r"\n\s*\n", _normalise_newlines(text))
+              if block.strip()]
+    if not blocks:
+        return "<p></p>"
+    return "".join("<p>{}</p>".format(html.escape(block.strip("\n")).replace("\n", "<br>"))
+                   for block in blocks)
+
+
 def copy_html_to_windows_clipboard(html_fragment: str, plain_text: str, hwnd=None) -> bool:
     """Best-effort: put CF_HTML and a Unicode plain-text fallback on the
     clipboard. Returns False (never raises) on any failure or off Windows,
@@ -7914,7 +8200,7 @@ def copy_html_to_windows_clipboard(html_fragment: str, plain_text: str, hwnd=Non
         if hmem_text is None:
             return False
 
-        if not user32.OpenClipboard(hwnd):
+        if not _open_clipboard_with_retry(user32, hwnd):
             return False
         opened = True
         if not user32.EmptyClipboard():
@@ -7975,28 +8261,79 @@ def format_language_label(result) -> str:
 _WORD_RE = re.compile(r"\S+", re.UNICODE)
 
 
+# v1.95 (notes_036 Proposal 5): speaking pace for read-aloud estimates, and a
+# character pace that only matters for text with few spaces (links, long
+# compounds): six characters a word at the reading pace, so ordinary prose
+# keeps its word-based estimate.
+SPEAKING_WPM_EN = 150
+SPEAKING_WPM_FR = 145
+CHARS_PER_MINUTE_EN = WORDS_PER_MINUTE_EN * 6
+CHARS_PER_MINUTE_FR = WORDS_PER_MINUTE_FR * 6
+# Auto-detect reads only the start of the text to pick the French pace, so
+# the label stays cheap on every keystroke.
+METRICS_DETECT_SAMPLE_CHARS = 1000
+# The result card shows "N/350 ESO" from this many characters (near the
+# limit), up to METRICS_ESO_SHOW_MAX so the label never overflows.
+METRICS_ESO_SHOW_FROM = 250
+METRICS_ESO_SHOW_MAX = 999
+
+
+def _seconds_at(count, per_minute) -> int:
+    return int(round((count / float(per_minute)) * 60)) if count else 0
+
+
 def text_metrics(text: str, language=None) -> dict:
     """Characters, words, and an approximate reading time in seconds.
 
-    *language* selects the words-per-minute assumption; anything other
-    than FRENCH (including None, e.g. Auto-detect) uses the English rate,
-    since guessing the language just for a metrics label is not worth a
-    model call.
+    *language* selects the words-per-minute assumption. v1.95: None (for
+    example Auto-detect) reads the start of the text and uses the French
+    pace when it looks like French, otherwise the English one. Also:
+    characters without spaces, a speaking time (read aloud), whether the
+    text fits one ESO chat message, and the language whose pace was used.
+    Reading time is the word estimate, or the character estimate when the
+    text has unusually long "words" (few spaces).
     """
-    text = text or ""
+    text = text if isinstance(text, str) else ""
     characters = len(text)
+    no_spaces = sum(1 for ch in text if not ch.isspace())
     words = len(_WORD_RE.findall(text))
-    wpm = WORDS_PER_MINUTE_FR if language == FRENCH else WORDS_PER_MINUTE_EN
-    seconds = int(round((words / float(wpm)) * 60)) if words else 0
+    if language == FRENCH or language == ENGLISH:
+        used = language
+    else:
+        sample = text[:METRICS_DETECT_SAMPLE_CHARS]
+        used = FRENCH if looks_like_french(sample) else ENGLISH
+    french = used == FRENCH
+    reading = max(
+        _seconds_at(words, WORDS_PER_MINUTE_FR if french else WORDS_PER_MINUTE_EN),
+        _seconds_at(no_spaces, CHARS_PER_MINUTE_FR if french else CHARS_PER_MINUTE_EN),
+    )
     return {
         "characters": characters,
         "words": words,
-        "reading_seconds": seconds,
+        "reading_seconds": reading,
+        "characters_no_spaces": no_spaces,
+        "speaking_seconds": _seconds_at(
+            words, SPEAKING_WPM_FR if french else SPEAKING_WPM_EN),
+        "eso_chat_fits": characters <= ESO_CHAT_MAX_CHARS,
+        "language_used": used,
     }
 
 
-def format_metrics_label(metrics: dict) -> str:
-    """Build the 'N characters \u00b7 M words \u00b7 ~Xs to read' input-pane label."""
+def _duration_text(seconds, verb: str) -> str:
+    if seconds < 60:
+        return "~{} s to {}".format(max(1, seconds), verb)
+    return "~{} min to {}".format(max(1, int(round(seconds / 60.0))), verb)
+
+
+def format_metrics_label(metrics: dict, *, show_no_spaces=False,
+                         show_speaking=False, show_eso=False) -> str:
+    """Build the 'N characters \u00b7 M words \u00b7 ~Xs to read' input-pane label.
+
+    v1.95 options, all off by default so the label is unchanged:
+    *show_no_spaces* adds "(N without spaces)"; *show_speaking* adds a
+    speaking time; *show_eso* adds "N/350 ESO" from METRICS_ESO_SHOW_FROM
+    up to METRICS_ESO_SHOW_MAX characters.
+    """
     seconds = metrics.get("reading_seconds") or 0
     if seconds <= 1:
         read = "~1 s to read" if metrics.get("words") else "empty"
@@ -8004,9 +8341,20 @@ def format_metrics_label(metrics: dict) -> str:
         read = "~{} s to read".format(seconds)
     else:
         read = "~{} min to read".format(max(1, int(round(seconds / 60.0))))
-    return "{} characters \u00b7 {} words \u00b7 {}".format(
-        metrics.get("characters", 0), metrics.get("words", 0), read
-    )
+    characters = metrics.get("characters", 0)
+    count = "{} characters".format(characters)
+    no_spaces = metrics.get("characters_no_spaces")
+    if (show_no_spaces and isinstance(no_spaces, int)
+            and characters and no_spaces != characters):
+        count += " ({} without spaces)".format(no_spaces)
+    parts = [count, "{} words".format(metrics.get("words", 0)), read]
+    speaking = metrics.get("speaking_seconds")
+    if show_speaking and metrics.get("words") and isinstance(speaking, int):
+        parts.append(_duration_text(speaking, "speak"))
+    if (show_eso and isinstance(characters, int)
+            and METRICS_ESO_SHOW_FROM <= characters <= METRICS_ESO_SHOW_MAX):
+        parts.append("{}/{} ESO".format(characters, ESO_CHAT_MAX_CHARS))
+    return " \u00b7 ".join(parts)
 
 
 _FRENCH_NBSP = " "  # narrow no-break space, French punctuation spacing
@@ -11633,6 +11981,11 @@ if GUI_AVAILABLE:
             self._result_source_text = ""
             self._result_situation = ""
             self._pending_correction_notes = []
+            # v1.95: your English before Correct English changed it, for the
+            # proofreading diff. Handed to the translate it triggers (like the
+            # notes above) and kept with the result that translate produced.
+            self._pending_pre_correction = ""
+            self._pre_correction_text = ""
             self._import_busy = False
             self._tray_icon = None
             self._slang_reference = None
@@ -12466,9 +12819,14 @@ if GUI_AVAILABLE:
                 state="disabled",
             )
             self.copy_html_btn.grid(row=0, column=2, padx=(5, 0), sticky="w")
-            self.export_diff_btn = ctk.CTkButton(
-                favourite_row, text="Export diff…", width=85,
-                command=self._export_current_diff, fg_color="gray30",
+            # v1.95: a menu (Save as Markdown…, Copy as HTML) in the old
+            # button's place; the row has no width to spare for a new button.
+            self.export_diff_var = ctk.StringVar(value=DIFF_MENU_PLACEHOLDER)
+            self.export_diff_btn = ctk.CTkOptionMenu(
+                favourite_row, values=[DIFF_MENU_SAVE, DIFF_MENU_COPY_HTML],
+                variable=self.export_diff_var, width=96, dynamic_resizing=False,
+                command=self._on_diff_menu, fg_color="gray30",
+                button_color="gray30", button_hover_color="gray25",
                 state="disabled",
             )
             self.export_diff_btn.grid(row=0, column=3, padx=(5, 0), sticky="w")
@@ -12699,9 +13057,12 @@ if GUI_AVAILABLE:
             # Metrics below now describe the same case-converted display string.
             composed = self._display_translation(composed)
             self._set_primary_text(composed)
-            language = FRENCH if self._result_is_french() else None
+            french = self._result_is_french()
             self.result_metrics_label.configure(
-                text=format_metrics_label(text_metrics(composed, language=language))
+                text=format_metrics_label(
+                    text_metrics(composed, language=FRENCH if french else ENGLISH),
+                    show_speaking=True, show_eso=french,  # v1.95
+                )
             )
 
         def _apply_signoff_drawer(self, shown):
@@ -12842,11 +13203,7 @@ if GUI_AVAILABLE:
             if not text:
                 return
             if rich:
-                fragment = "<p>{}</p>".format(
-                    html.escape(text).replace("\n", "<br>")
-                )
-                if not copy_html_to_windows_clipboard(fragment, text, self.winfo_id()):
-                    self._copy(text)
+                self._copy_rich(format_plain_text_to_html(text), text)
             else:
                 self._copy(text)
 
@@ -12870,8 +13227,7 @@ if GUI_AVAILABLE:
             )
             if not plain_text:
                 return
-            if not copy_html_to_windows_clipboard(html_fragment, plain_text, self.winfo_id()):
-                self._copy(plain_text)
+            self._copy_rich(html_fragment, plain_text)
 
         def _copy_source(self):
             """Copy the input box's text as-is, for chat back-and-forth."""
@@ -13635,10 +13991,13 @@ if GUI_AVAILABLE:
                 self.thread_caption_label.grid()
 
         def _on_input_change(self, _event=None):
-            language = FRENCH if self.direction_var.get() == DIR_FR_EN else None
+            # v1.95: Auto-detect (None) picks the French pace for French text.
+            language = {DIR_FR_EN: FRENCH, DIR_EN_FR: ENGLISH}.get(
+                self.direction_var.get())
             self.char_label.configure(
                 text=format_metrics_label(
-                    text_metrics(self._input_text(), language=language)
+                    text_metrics(self._input_text(), language=language),
+                    show_no_spaces=True,
                 )
             )
             self._refresh_status()
@@ -13826,6 +14185,7 @@ if GUI_AVAILABLE:
                 "current_main": self._current_main,
                 "result_source_text": self._result_source_text,
                 "result_situation": self._result_situation,
+                "pre_correction_text": getattr(self, "_pre_correction_text", ""),
                 "phrasebook_entries": [dict(item) for item in self._phrasebook_entries],
                 "previous_exchange": previous,
                 "reply_context_armed": bool(
@@ -13899,6 +14259,7 @@ if GUI_AVAILABLE:
             self._refresh_thread_label()
             self._result_source_text = snap["result_source_text"]
             self._result_situation = snap["result_situation"]
+            self._pre_correction_text = snap.get("pre_correction_text", "")
             if snap["current_result"] is not None:
                 # _render_result() itself sets _current_main from
                 # result["main_translation"], which would silently lose a
@@ -15768,6 +16129,7 @@ if GUI_AVAILABLE:
             self._current_result = None
             self._result_source_text = ""
             self._result_situation = ""
+            self._pre_correction_text = ""
             self._refresh_reply_label()
             for card in self._variation_cards:
                 card.destroy()
@@ -15883,6 +16245,7 @@ if GUI_AVAILABLE:
             self.situation_entry.insert(0, situation_text)
             self._result_source_text = source_text
             self._result_situation = situation_text
+            self._pre_correction_text = ""  # history keeps no proofreading
             self._on_input_change()
             self.advisory.grid_remove()
             self._reset_finishing_touches()
@@ -16512,6 +16875,8 @@ if GUI_AVAILABLE:
                 self._clear_quick_followup()
                 return
             corrected = data.get("corrected_text", "")
+            self._pending_pre_correction = (
+                snap_text if proofreading_changed(snap_text, corrected) else "")
             self.input_box.delete("1.0", "end")
             self.input_box.insert("1.0", corrected)
             self._on_input_change()
@@ -16538,6 +16903,8 @@ if GUI_AVAILABLE:
             # (M3). Used only if a worker actually gets dispatched.
             correction_notes = self._pending_correction_notes
             self._pending_correction_notes = []
+            pre_correction = self._pending_pre_correction
+            self._pending_pre_correction = ""
 
             # Refuse to start a second request while one is in flight. The
             # Translate button is disabled during a run; Ctrl+Enter would
@@ -16655,7 +17022,8 @@ if GUI_AVAILABLE:
                         self._deliver(rid, text, situation, payload,
                                       correction_notes,
                                       snapshot["default_direction"],
-                                      edit_revision)
+                                      edit_revision,
+                                      pre_correction=pre_correction)
                     except tk.TclError:  # pragma: no cover - window closed
                         pass
 
@@ -16668,7 +17036,8 @@ if GUI_AVAILABLE:
             threading.Thread(target=worker, daemon=True).start()
 
         def _deliver(self, rid, snap_text, situation, payload,
-                     correction_notes=None, direction=None, revision=None):
+                     correction_notes=None, direction=None, revision=None,
+                     pre_correction=""):
             # The window may have been destroyed between scheduling and running.
             try:
                 if not self.winfo_exists():
@@ -16709,6 +17078,9 @@ if GUI_AVAILABLE:
             self._refresh_thread_label()
             self._result_source_text = snap_text
             self._result_situation = situation
+            self._pre_correction_text = (
+                pre_correction if proofreading_changed(pre_correction, snap_text)
+                else "")
             self._render_result(data)
             self._show_result_advisories(data)
             self._save_to_history(snap_text, situation, data)
@@ -17009,7 +17381,10 @@ if GUI_AVAILABLE:
             )
             if not path:
                 return
-            content = export_translation_diff(self._result_source_text, self._current_main)
+            # v1.95: adds your English corrections when Correct English made any.
+            content = export_comparison_markdown(
+                self._result_source_text, self._current_main,
+                getattr(self, "_pre_correction_text", ""))
             try:
                 write_text_atomic(path, content)
             except OSError:
@@ -17022,16 +17397,42 @@ if GUI_AVAILABLE:
             Windows only (CF_HTML); falls back to the existing plain-text
             copy on any other platform or if the clipboard write fails, so
             this button always does *something* useful rather than nothing.
+            v1.95: blank lines start new paragraphs, and the status bar says
+            which copy happened.
             """
             if not self._current_main:
                 return
             text = append_finishing_touch(self._current_main, self._current_touch())
             text = self._maybe_french_typography(text)
-            fragment = "<p>{}</p>".format(
-                html.escape(text).replace("\n", "<br>")
-            )
-            if not copy_html_to_windows_clipboard(fragment, text, self.winfo_id()):
-                self._copy(text)
+            self._copy_rich(format_plain_text_to_html(text), text)
+
+        def _copy_rich(self, fragment, plain_text):
+            """HTML with a plain-text fallback, then say which went (v1.95)."""
+            if copy_html_to_windows_clipboard(fragment, plain_text, self.winfo_id()):
+                self._refresh_status(state=COPIED_HTML_STATUS)
+            else:
+                self._copy(plain_text)
+                self._refresh_status(state=COPIED_PLAIN_STATUS)
+
+        def _on_diff_menu(self, choice):
+            """Export diff menu: run the chosen action, then show the label
+            again (the menu is an action list, not a setting)."""
+            self.export_diff_var.set(DIFF_MENU_PLACEHOLDER)
+            if choice == DIFF_MENU_SAVE:
+                self._export_current_diff()
+            elif choice == DIFF_MENU_COPY_HTML:
+                self._copy_current_diff_as_html()
+
+        def _copy_current_diff_as_html(self):
+            """Copy diff as HTML (v1.95): the Export diff content, formatted
+            for Word or Outlook (your English corrections as a word diff when
+            Correct English changed anything, then the line comparison)."""
+            if not self._current_main or self._current_result is None:
+                return
+            fragment, plain = build_comparison_clipboard(
+                self._result_source_text, self._current_main,
+                getattr(self, "_pre_correction_text", ""))
+            self._copy_rich(fragment, plain)
 
 
 # ===========================================================================

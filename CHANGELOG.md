@@ -12,6 +12,13 @@ This file was started on 22 November 2026 from the git commit subjects on
 
 ## [Unreleased]
 
+## [1.95] - 2026-12-16
+
+- **Proofreading diff:** after **Correct English then translate** changed your English, **Export diff** now starts with your corrections as a word diff (`~~recieve~~ **receive**`), then the usual line comparison of the corrected English with the translation. With no correction the file is exactly what it was before.
+- **Export diff menu:** the button is now a small menu: **Save as Markdown…** or **Copy as HTML** (red strike-through and green additions, ready to paste into Word or Outlook, with a plain-text fallback).
+- **Clipboard:** Copy as HTML now retries a busy clipboard up to three times (at most 30 ms in all), keeps paragraphs apart at blank lines, and the status bar says "Copied as HTML." or "Copied as plain text." (also for Copy five as HTML and Copy all).
+- **Metrics:** the input line shows characters without spaces; under Auto-detect, French text now uses the French reading pace; the result card adds a speaking time and, for French results of 250 characters or more, an "N/350 ESO" figure.
+
 ## [1.94] - 2026-12-16
 
 - **Style presets:** a **Style** dropdown on the remember row sets Mode, Strength, Role and Tones in one go. Five built-in styles (Source-led neutral, ESO friendly chat, Warm friend, Courteous colleague, Proofread & translate) and up to 16 of your own. Direction, Formality, Me/You gender and Situation are never touched, and nothing is translated until you click Translate.
