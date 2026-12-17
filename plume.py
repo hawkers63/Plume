@@ -128,7 +128,7 @@ except Exception:  # pragma: no cover
 # ===========================================================================
 
 APP_NAME = "Plume"
-APP_VERSION = "1.99"
+APP_VERSION = "2.00"
 APP_TITLE = "Plume \u2014 French \u2194 English conversation helper"
 # Ensure this release metadata aligns with COPYRIGHT and LICENSE.
 APP_COPYRIGHT = (
@@ -3382,6 +3382,332 @@ def save_config(config, force: bool = False) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Secret-free portable profile export & import (v2.00, notes_037 Proposal 2A).
+# Lets users back up or transfer presets, situations, glossary, keep-as-is
+# terms, phrasebooks and safe preferences across machines without ever
+# exporting or overwriting API keys, consent flags, or machine-local paths.
+# ---------------------------------------------------------------------------
+
+PORTABLE_PROFILE_VERSION = 1
+
+_PORTABLE_SECRET_KEYS = frozenset({
+    "anthropic_api_key",
+    "elevenlabs_api_key",
+    "privacy_ack",
+    "elevenlabs_privacy_ack",
+    "tesseract_path",
+    "capture_last_area",
+    "capture_watch_ignore_sender",
+    "capture_watch_debug_log",
+    "capture_debug_save",
+})
+
+_PORTABLE_COLLECTION_KEYS = (
+    "user_writing_presets",
+    "conversation_presets",
+    "user_situation_presets",
+    "translation_glossary",
+    "keep_as_is_terms",
+    "phrasebooks",
+)
+
+_PORTABLE_PREFERENCE_KEYS = (
+    "default_direction",
+    "default_french_formality",
+    "default_french_speaker_gender",
+    "default_french_recipient_gender",
+    "default_tones",
+    "default_writing_profile",
+    "french_typography",
+    "lowercase_output",
+    "speech_rate",
+    "preserve_speech_pitch",
+    "reply_tone",
+    "reply_instruction",
+    "banner_corner",
+    "phrasebook_save_book",
+    "stream_responses",
+    "capture_zone_address_sender",
+)
+
+
+def _normalise_portable_settings(raw_settings: dict) -> dict:
+    """Validate and coerce only allowlisted, non-secret profile fields."""
+    if not isinstance(raw_settings, dict):
+        raise ValueError("The profile file does not contain a settings object.")
+    out = {}
+    if "user_writing_presets" in raw_settings:
+        out["user_writing_presets"] = normalise_user_writing_presets(
+            raw_settings.get("user_writing_presets")
+        )
+    if "conversation_presets" in raw_settings:
+        out["conversation_presets"] = normalise_conversation_presets(
+            raw_settings.get("conversation_presets")
+        )
+    if "user_situation_presets" in raw_settings:
+        out["user_situation_presets"] = normalise_user_situations(
+            raw_settings.get("user_situation_presets")
+        )
+    if "translation_glossary" in raw_settings:
+        out["translation_glossary"] = normalise_glossary_entries(
+            raw_settings.get("translation_glossary")
+        )
+    if "keep_as_is_terms" in raw_settings:
+        out["keep_as_is_terms"] = normalise_keep_as_is_terms(
+            raw_settings.get("keep_as_is_terms")
+        )
+    if "phrasebooks" in raw_settings:
+        out["phrasebooks"] = normalise_phrasebooks(
+            raw_settings.get("phrasebooks")
+        )
+    if "default_direction" in raw_settings:
+        out["default_direction"] = _coerce_choice(
+            raw_settings.get("default_direction"), DIRECTIONS, DIR_AUTO
+        )
+    if "default_french_formality" in raw_settings:
+        out["default_french_formality"] = _coerce_choice(
+            raw_settings.get("default_french_formality"),
+            FORMALITIES,
+            FORM_INFORMAL,
+        )
+    if "default_french_speaker_gender" in raw_settings:
+        out["default_french_speaker_gender"] = _coerce_choice(
+            raw_settings.get("default_french_speaker_gender"),
+            FRENCH_GENDERS,
+            GENDER_FEMININE,
+        )
+    if "default_french_recipient_gender" in raw_settings:
+        out["default_french_recipient_gender"] = _coerce_choice(
+            raw_settings.get("default_french_recipient_gender"),
+            FRENCH_GENDERS,
+            GENDER_FEMININE,
+        )
+    if "default_tones" in raw_settings:
+        out["default_tones"] = validate_tones(raw_settings.get("default_tones"))
+    if "default_writing_profile" in raw_settings:
+        out["default_writing_profile"] = normalise_writing_profile(
+            raw_settings.get("default_writing_profile")
+        )
+    for bool_key in (
+        "french_typography",
+        "lowercase_output",
+        "preserve_speech_pitch",
+        "stream_responses",
+        "capture_zone_address_sender",
+    ):
+        if bool_key in raw_settings:
+            out[bool_key] = _coerce_bool(
+                raw_settings.get(bool_key), DEFAULT_CONFIG[bool_key]
+            )
+    if "speech_rate" in raw_settings:
+        out["speech_rate"] = normalise_speech_rate(raw_settings.get("speech_rate"))
+    if "reply_tone" in raw_settings:
+        out["reply_tone"] = _coerce_choice(
+            raw_settings.get("reply_tone"), REPLY_TONES, DEFAULT_REPLY_TONE
+        )
+    if "reply_instruction" in raw_settings:
+        out["reply_instruction"] = coerce_reply_instruction(
+            raw_settings.get("reply_instruction")
+        )
+    if "banner_corner" in raw_settings:
+        out["banner_corner"] = coerce_banner_corner(
+            raw_settings.get("banner_corner")
+        )
+    if "phrasebook_save_book" in raw_settings:
+        out["phrasebook_save_book"] = coerce_phrasebook_save_book(
+            raw_settings.get("phrasebook_save_book")
+        )
+    for forbidden in _PORTABLE_SECRET_KEYS:
+        out.pop(forbidden, None)
+    return out
+
+
+def export_portable_profile(config: dict) -> dict:
+    """Build a secret-free portable JSON profile dictionary from *config* (v2.00)."""
+    allowed = set(_PORTABLE_COLLECTION_KEYS) | set(_PORTABLE_PREFERENCE_KEYS)
+    subset = {
+        k: config[k]
+        for k in allowed
+        if k in (config or {}) and k not in _PORTABLE_SECRET_KEYS
+    }
+    return {
+        "plume_profile_version": PORTABLE_PROFILE_VERSION,
+        "app_version": APP_VERSION,
+        "settings": _normalise_portable_settings(subset),
+    }
+
+
+def parse_portable_profile(raw_text: str) -> dict:
+    """Parse and validate a portable profile JSON string (v2.00). Raises ValueError."""
+    if not isinstance(raw_text, str) or "\x00" in raw_text:
+        raise ValueError("The profile file could not be read.")
+    try:
+        data = strict_json_loads(raw_text)
+    except (ValueError, RecursionError) as exc:
+        raise ValueError("The profile file is not valid JSON.") from exc
+    if not isinstance(data, dict):
+        raise ValueError("The profile file must contain a JSON object.")
+    version = data.get("plume_profile_version")
+    if version != PORTABLE_PROFILE_VERSION:
+        raise ValueError(
+            "Unsupported Plume profile version (expected {}).".format(
+                PORTABLE_PROFILE_VERSION
+            )
+        )
+    return _normalise_portable_settings(data.get("settings"))
+
+
+def read_portable_profile_file(path: str) -> dict:
+    """Read and parse a bounded .json portable profile file (v2.00)."""
+    if not path or not os.path.isfile(path):
+        raise ValueError("Choose a portable profile JSON file.")
+    try:
+        with open(path, "rb") as source:
+            raw = source.read(IMPORT_BYTE_LIMIT + 1)
+    except OSError as exc:
+        raise ValueError("The profile file could not be opened.") from exc
+    if len(raw) > IMPORT_BYTE_LIMIT:
+        raise ValueError("The profile file exceeds the 2 MiB import limit.")
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeError as exc:
+        raise ValueError("The profile file must be saved as UTF-8 JSON.") from exc
+    return parse_portable_profile(text)
+
+
+def merge_portable_profile(
+    current_config: dict, incoming_settings: dict, *, mode: str = "merge"
+) -> tuple:
+    """Apply *incoming_settings* onto a copy of *current_config* (v2.00).
+
+    Returns (updated_config, summary_counts). Never alters secret, consent, or
+    machine-local keys regardless of *mode* ("merge" or "replace").
+    """
+    updated = dict(current_config or DEFAULT_CONFIG)
+    clean = _normalise_portable_settings(incoming_settings)
+    summary = {}
+    replace = mode == "replace"
+
+    if "user_writing_presets" in clean:
+        base = [] if replace else list(updated.get("user_writing_presets") or [])
+        seen = {
+            p["name"].casefold()
+            for p in base
+            if isinstance(p, dict) and p.get("name")
+        }
+        added = 0
+        for item in clean["user_writing_presets"]:
+            if item["name"].casefold() not in seen and len(base) < MAX_USER_WRITING_PRESETS:
+                base.append(item)
+                seen.add(item["name"].casefold())
+                added += 1
+        updated["user_writing_presets"] = normalise_user_writing_presets(base)
+        summary["user_writing_presets"] = added
+
+    if "conversation_presets" in clean:
+        base = [] if replace else list(updated.get("conversation_presets") or [])
+        seen = {
+            p["name"].casefold()
+            for p in base
+            if isinstance(p, dict) and p.get("name")
+        }
+        added = 0
+        for item in clean["conversation_presets"]:
+            if item["name"].casefold() not in seen and len(base) < MAX_CONVERSATION_PRESETS:
+                base.append(item)
+                seen.add(item["name"].casefold())
+                added += 1
+        updated["conversation_presets"] = normalise_conversation_presets(base)
+        summary["conversation_presets"] = added
+
+    if "user_situation_presets" in clean:
+        base = [] if replace else list(updated.get("user_situation_presets") or [])
+        seen = {s.casefold() for s in base if isinstance(s, str)}
+        added = 0
+        for item in clean["user_situation_presets"]:
+            if item.casefold() not in seen and len(base) < MAX_USER_SITUATIONS:
+                base.append(item)
+                seen.add(item.casefold())
+                added += 1
+        updated["user_situation_presets"] = normalise_user_situations(base)
+        summary["user_situation_presets"] = added
+
+    if "translation_glossary" in clean:
+        base = [] if replace else list(updated.get("translation_glossary") or [])
+        seen = {
+            g["term"].casefold()
+            for g in base
+            if isinstance(g, dict) and g.get("term")
+        }
+        added = 0
+        for item in clean["translation_glossary"]:
+            key = item["term"].casefold()
+            if key not in seen and len(base) < GLOSSARY_MAX_ENTRIES:
+                base.append(item)
+                seen.add(key)
+                added += 1
+        updated["translation_glossary"] = normalise_glossary_entries(base)
+        summary["translation_glossary"] = added
+
+    if "keep_as_is_terms" in clean:
+        base = [] if replace else list(updated.get("keep_as_is_terms") or [])
+        seen = {t.casefold() for t in base if isinstance(t, str)}
+        added = 0
+        for term in clean["keep_as_is_terms"]:
+            if term.casefold() not in seen:
+                base.append(term)
+                seen.add(term.casefold())
+                added += 1
+        updated["keep_as_is_terms"] = normalise_keep_as_is_terms(base)
+        summary["keep_as_is_terms"] = added
+
+    if "phrasebooks" in clean:
+        base = [] if replace else list(updated.get("phrasebooks") or [])
+        seen = {
+            b["name"].casefold()
+            for b in base
+            if isinstance(b, dict) and b.get("name")
+        }
+        added = 0
+        for book in clean["phrasebooks"]:
+            if book["name"].casefold() not in seen and len(base) < MAX_PHRASEBOOKS:
+                base.append(book)
+                seen.add(book["name"].casefold())
+                added += 1
+        updated["phrasebooks"] = normalise_phrasebooks(base)
+        summary["phrasebooks"] = added
+
+    pref_count = 0
+    for key in _PORTABLE_PREFERENCE_KEYS:
+        if key in clean and key not in _PORTABLE_SECRET_KEYS:
+            updated[key] = clean[key]
+            pref_count += 1
+    summary["preferences"] = pref_count
+    return updated, summary
+
+
+def format_portable_profile_summary(summary: dict) -> str:
+    """Short British English summary of what a profile import will apply."""
+    labels = (
+        ("user_writing_presets", "writing preset", "writing presets"),
+        ("conversation_presets", "conversation preset", "conversation presets"),
+        ("user_situation_presets", "saved situation", "saved situations"),
+        ("translation_glossary", "glossary entry", "glossary entries"),
+        ("keep_as_is_terms", "keep-as-is term", "keep-as-is terms"),
+        ("phrasebooks", "phrasebook", "phrasebooks"),
+        ("preferences", "preference", "preferences"),
+    )
+    parts = []
+    for key, singular, plural in labels:
+        count = int((summary or {}).get(key) or 0)
+        if count > 0:
+            parts.append("{} {}".format(count, singular if count == 1 else plural))
+    if not parts:
+        return "No new presets, terms or preferences found in this profile."
+    return "Import {}?".format(", ".join(parts))
+
+
+# ---------------------------------------------------------------------------
 # Sign-in autostart (v1.16, notes_011 Feature B). winreg-only, Windows-only;
 # a no-op (or a refusal) everywhere else. Kept separate from the tray so a
 # machine with winreg but no tray extras cannot silently write a Run key
@@ -4894,6 +5220,91 @@ def export_result_to_docx(
         note_run.italic = True
         diff_para = doc.add_paragraph()
         _append_inline_diff_runs(diff_para, safe_source, safe_main)
+
+    directory = os.path.dirname(os.path.abspath(path)) or "."
+    os.makedirs(directory, exist_ok=True)
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            dir=directory,
+            delete=False,
+            prefix=os.path.basename(path) + ".",
+            suffix=".tmp",
+        ) as handle:
+            tmp_path = handle.name
+        doc.save(tmp_path)
+        os.replace(tmp_path, path)
+        tmp_path = None
+    finally:
+        if tmp_path:
+            with contextlib.suppress(OSError):
+                os.remove(tmp_path)
+
+
+def history_export_filetypes() -> list:
+    """Filetypes for HistoryDialog export (v2.00).
+
+    Includes Word study book (*.docx) only when python-docx is available;
+    otherwise identical to earlier versions.
+    """
+    types = [
+        ("Anki TSV deck", "*.tsv"),
+        ("Anki tagged deck (HTML-safe)", "*.txt"),
+        ("Markdown study sheet", "*.md"),
+    ]
+    if DOCX_AVAILABLE and _docx is not None:
+        types.append(("Word study book", "*.docx"))
+    return types
+
+
+def export_history_to_docx(
+    path: str, entries, *, title: str = "Plume study book"
+) -> None:
+    """Feature-gated atomic Word (.docx) study-book export for History (v2.00)."""
+    if not DOCX_AVAILABLE or _docx is None:
+        raise ValueError(_DOCX_EXPORT_MISSING_MESSAGE)
+
+    valid_entries = [e for e in (entries or []) if isinstance(e, dict)]
+    doc = _docx.Document()
+    doc.add_heading(_docx_safe_text(title) or "Plume study book", level=1)
+    meta = doc.add_paragraph()
+    count_label = "1 entry" if len(valid_entries) == 1 else "{} entries".format(
+        len(valid_entries)
+    )
+    meta.add_run(count_label).italic = True
+
+    for idx, entry in enumerate(valid_entries, start=1):
+        direction = _docx_safe_text(entry.get("direction") or "")
+        star = "\u2605 " if entry.get("favourite") else ""
+        heading = "{}{}. {}".format(star, idx, direction or "Translation")
+        doc.add_heading(heading, level=2)
+
+        situation = _docx_safe_text(entry.get("situation") or "").strip()
+        if situation:
+            sit_para = doc.add_paragraph()
+            sit_para.add_run("Situation: ").bold = True
+            sit_para.add_run(situation)
+
+        src_para = doc.add_paragraph()
+        src_para.add_run("Source: ").bold = True
+        src_para.add_run(_docx_safe_text(entry.get("source_text") or ""))
+
+        main_para = doc.add_paragraph()
+        main_para.add_run("Main translation: ").bold = True
+        main_para.add_run(_docx_safe_text(entry.get("main_translation") or ""))
+
+        variations = [
+            v for v in (entry.get("variations") or []) if isinstance(v, dict)
+        ]
+        for v_idx, var in enumerate(variations, start=1):
+            vp = doc.add_paragraph()
+            trans = _docx_safe_text(var.get("translation") or "")
+            meaning = _docx_safe_text(var.get("english_meaning_check") or "")
+            if meaning:
+                vp.add_run("  {}. {} ".format(v_idx, trans))
+                vp.add_run("\u2014 {}".format(meaning)).italic = True
+            else:
+                vp.add_run("  {}. {}".format(v_idx, trans))
 
     directory = os.path.dirname(os.path.abspath(path)) or "."
     os.makedirs(directory, exist_ok=True)
@@ -10460,6 +10871,31 @@ if GUI_AVAILABLE:
             ).grid(row=row, column=0, sticky="w", padx=16)
             row += 1
 
+            # v2.00: secret-free portable profile backup and restore.
+            ctk.CTkLabel(
+                body,
+                text="Portable profile (presets, glossary & phrasebooks; "
+                     "excludes API keys and privacy notices)",
+            ).grid(row=row, column=0, sticky="w", padx=16, pady=(8, 0))
+            row += 1
+            profile_row = ctk.CTkFrame(body, fg_color="transparent")
+            profile_row.grid(row=row, column=0, sticky="w", **pad)
+            ctk.CTkButton(
+                profile_row,
+                text="Export profile\u2026",
+                width=130,
+                fg_color="gray30",
+                command=self._export_profile,
+            ).grid(row=0, column=0, padx=(0, 8))
+            ctk.CTkButton(
+                profile_row,
+                text="Import profile\u2026",
+                width=130,
+                fg_color="gray30",
+                command=self._import_profile,
+            ).grid(row=0, column=1)
+            row += 1
+
             # Footer: outside the scrollable body, so status feedback and
             # Cancel/Save are always visible without scrolling.
             self.status_label = ctk.CTkLabel(self, text="", text_color="gray70")
@@ -10471,6 +10907,73 @@ if GUI_AVAILABLE:
             ctk.CTkButton(button_row, text="Cancel", command=self.destroy,
                           fg_color="gray30").grid(row=0, column=1, padx=(0, 8))
             ctk.CTkButton(button_row, text="Save", command=self._save).grid(row=0, column=2)
+
+        def _export_profile(self):
+            """Write a secret-free portable profile JSON file (v2.00)."""
+            path = filedialog.asksaveasfilename(
+                parent=self,
+                title="Export Plume profile",
+                defaultextension=".json",
+                filetypes=[("Plume portable profile", "*.json")],
+            )
+            if not path:
+                return
+            snapshot = dict(self._config)
+            snapshot["keep_as_is_terms"] = normalise_keep_as_is_terms(
+                self.keep_as_is_box.get("1.0", "end")
+            )
+            snapshot["translation_glossary"] = normalise_glossary_entries(
+                self.glossary_box.get("1.0", "end")
+            )
+            payload = export_portable_profile(snapshot)
+            try:
+                write_json_atomic(path, payload)
+            except OSError:
+                self.status_label.configure(text="Could not write the profile file.")
+                return
+            self.status_label.configure(
+                text="Profile exported (API keys and privacy notices excluded)."
+            )
+
+        def _import_profile(self):
+            """Merge a secret-free portable profile JSON file into settings (v2.00)."""
+            path = filedialog.askopenfilename(
+                parent=self,
+                title="Import Plume profile",
+                filetypes=[("Plume portable profile", "*.json"), ("All files", "*.*")],
+            )
+            if not path:
+                return
+            try:
+                incoming = read_portable_profile_file(path)
+                merged, summary = merge_portable_profile(
+                    self._config, incoming, mode="merge"
+                )
+            except ValueError as exc:
+                self.status_label.configure(text=str(exc))
+                return
+            prompt = (
+                format_portable_profile_summary(summary)
+                + "\n\nAPI keys and privacy settings are never changed."
+            )
+            if not messagebox.askyesno("Import Plume profile", prompt, parent=self):
+                return
+            try:
+                save_config(merged)
+            except ConfigError as exc:
+                self.status_label.configure(text=str(exc))
+                return
+            self._config = merged
+            self.keep_as_is_box.delete("1.0", "end")
+            if merged.get("keep_as_is_terms"):
+                self.keep_as_is_box.insert("1.0", "\n".join(merged["keep_as_is_terms"]))
+            self.glossary_box.delete("1.0", "end")
+            if merged.get("translation_glossary"):
+                self.glossary_box.insert(
+                    "1.0", glossary_entries_to_text(merged["translation_glossary"])
+                )
+            self._on_save(merged)
+            self.status_label.configure(text="Profile imported.")
 
         def _detect_models(self):
             self.detect_btn.configure(state="disabled", text="\u2026")
@@ -11029,33 +11532,41 @@ if GUI_AVAILABLE:
 
         def _write_history_export(self, entries, title):
             """Shared save-dialogue + write path for both export buttons
-            (v1.62): the chosen file extension selects Anki TSV or
-            Markdown, exactly as _export_favourites always has. *entries*
-            is whatever the caller has already gathered and confirmed
-            non-empty; *title* labels the dialogue and its messages.
+            (v1.62, v2.00): the chosen file extension selects Anki TSV,
+            tagged Anki .txt, Markdown, or (when python-docx is available)
+            Word study book (.docx). *entries* is whatever the caller has
+            already gathered and confirmed non-empty; *title* labels the
+            dialogue and its messages.
             """
             path = filedialog.asksaveasfilename(
                 title=title,
                 defaultextension=".tsv",
-                filetypes=[
-                    ("Anki TSV deck", "*.tsv"),
-                    ("Anki tagged deck (HTML-safe)", "*.txt"),
-                    ("Markdown study sheet", "*.md"),
-                ],
+                filetypes=history_export_filetypes(),
             )
             if not path:
                 return
-            if path.lower().endswith(".md"):
-                content = export_history_to_markdown(entries, include_notes=True)
-            elif path.lower().endswith(".txt"):
-                content = export_history_to_anki_deck(entries)
+            lower = path.lower()
+            if lower.endswith(".docx"):
+                try:
+                    export_history_to_docx(path, entries, title=title)
+                except ValueError as exc:
+                    messagebox.showerror(title, str(exc))
+                    return
+                except OSError:
+                    messagebox.showerror(title, "Could not write the export file.")
+                    return
             else:
-                content = export_history_to_tsv(entries)
-            try:
-                write_text_atomic(path, content)
-            except OSError:
-                messagebox.showerror(title, "Could not write the export file.")
-                return
+                if lower.endswith(".md"):
+                    content = export_history_to_markdown(entries, include_notes=True)
+                elif lower.endswith(".txt"):
+                    content = export_history_to_anki_deck(entries)
+                else:
+                    content = export_history_to_tsv(entries)
+                try:
+                    write_text_atomic(path, content)
+                except OSError:
+                    messagebox.showerror(title, "Could not write the export file.")
+                    return
             messagebox.showinfo(
                 title,
                 "Exported {} entr{} to {}".format(
@@ -17862,6 +18373,10 @@ if GUI_AVAILABLE:
             self._sync_quick_compose_hotkey()
             self._sync_capture_hotkey()
             self._refresh_conversation_preset_menu()
+            if hasattr(self, "_refresh_situation_menu"):
+                self._refresh_situation_menu()
+            if hasattr(self, "_refresh_style_menu"):
+                self._refresh_style_menu()
             if not thread_memory_allowed(new_config):
                 self._thread.clear()  # v1.89: switched off means forgotten
             if getattr(self, "_watch_active", False):

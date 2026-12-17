@@ -610,7 +610,7 @@ class TestAppStreamingGuards(unittest.TestCase):
 
 class TestVersion(unittest.TestCase):
     def test_app_version(self):
-        self.assertEqual(plume.APP_VERSION, "1.99")
+        self.assertEqual(plume.APP_VERSION, "2.00")
 
 
 if __name__ == "__main__":

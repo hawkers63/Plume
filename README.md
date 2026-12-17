@@ -259,7 +259,8 @@ On first use of Claude, Plume shows a one-time privacy notice. Open **Settings**
   **Delete**, a **search box** (source text, translation and situation),
   "clear history" preserving favourited entries, and **Export
   favourites** to an Anki TSV deck, a tagged HTML-safe Anki `.txt`
-  deck (v1.76), or a Markdown study sheet (with direction and notes). The
+  deck (v1.76), a Markdown study sheet (with direction and notes), or (when
+  `python-docx` is available, v2.00) a Word (`.docx`) study book. The
   Phrasebook has its own **Export…** (TSV or Markdown). **Export
   visible** (v1.62) exports whatever the current search/favourites
   filter is showing instead, using the same two formats. **Export
@@ -659,9 +660,11 @@ recovery prompt to replace it deliberately.
 
 Settings also controls placeholder protection (including the Keep as-is
 term list), local history, maximum message length, optional ElevenLabs voice
-configuration, and whether Plume stays on top of other windows. An **About**
-panel at the top of Settings shows the app name, current version and the
-copyright notice.
+configuration, whether Plume stays on top of other windows, and secret-free
+**Export profile… / Import profile…** backup and restore (v2.00, excluding
+API keys, privacy notices, and machine-local paths). An **About** panel at
+the top of Settings shows the app name, current version and the copyright
+notice.
 
 ---
 

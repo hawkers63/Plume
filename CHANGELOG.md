@@ -12,6 +12,12 @@ This file was started on 22 November 2026 from the git commit subjects on
 
 ## [Unreleased]
 
+## [2.00] - 2026-12-17
+
+- **Secret-free portable profile backup and restore:** new **Export profile…** and **Import profile…** buttons in **Settings** (`export_portable_profile`, `parse_portable_profile`, `read_portable_profile_file`, `merge_portable_profile`, `format_portable_profile_summary`) export and merge/restore writing presets, conversation presets, saved situations, glossary terms, keep-as-is terms, phrasebook books, and safe non-secret preferences as a versioned UTF-8 JSON file (`plume_profile_version: 1`). Protected by both an explicit allowlist and a disjoint secret denylist (`_PORTABLE_SECRET_KEYS`), so API keys (`anthropic_api_key`, `elevenlabs_api_key`), privacy consent flags, local Tesseract paths, capture regions, and debug settings are **never** exported and **never** overwritten on import. Bounded to 2 MiB on import, normalised through all existing validators, and confirmed with an item-count summary before atomic save.
+- **History & Favourites Word (`.docx`) study-book export:** `export_history_to_docx()` and `history_export_filetypes()` extend **History**'s **Export favourites** and **Export visible** dialogs with **Word study book (`*.docx`)** when `python-docx` is available (`DOCX_AVAILABLE`), writing headings, favourite stars, optional Situation, source, main translation, and alternatives with italic English meaning checks atomically via a temporary sibling file and `os.replace`. Existing `.tsv`, tagged Anki `.txt`, and `.md` exports remain unchanged, and without `python-docx` the dialog stays identical to earlier versions.
+- No new config keys. `APP_VERSION` 2.00. Tests: `tests/test_v200_portable_profile_and_study_book.py`.
+
 ## [1.99] - 2026-12-17
 
 - **Non-destructive translation cancel:** while a translation is running, the **Translate** slot switches to an active **Cancel** button (and **Esc** cancels from anywhere in the main window) without wiping your draft in the input box or Situation field. Cancelling bumps the request ID, aborts an active v1.98 stream on its next line (or wakes a retry backoff), restores any partial streaming preview to the previous translation (or placeholder), and returns the toolbar cleanly. Listed in the `F1` / `Ctrl+/` keyboard shortcuts dialog.
