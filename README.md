@@ -239,16 +239,21 @@ On first use of Claude, Plume shows a one-time privacy notice. Open **Settings**
   plus up to 12 of your own **saved situations** (Save…/Delete beside the
   menu) for a shortcut the built-in list doesn't cover, e.g. "Guild raid
   chat" or "School gate".
-- **Open file…** imports a `.txt` or `.md` file (up to 2 MiB, UTF-8 or
-  UTF-16) straight into the input box, asking before it replaces anything
-  already there. Three more crash-safe ways in, none of them native
-  Explorer drag-and-drop: `--import "path"` on the command line, an
-  optional "Send to Plume" entry in Explorer's right-click menu (off by
-  default, in Settings), and pasting a clipboard value that is itself a
-  `.txt`/`.md` file path, which offers to open the file rather than
-  inserting the path as text. No Word import either — a plain file
-  picker was the safer, dependency-free choice for this app's Tcl/Tk
-  build (see `ROADMAP.md`'s v1.18/v1.28/v1.32 entries).
+- **Open file…** imports a `.txt`, `.md`, or (when `python-docx` is
+  installed, v1.97) `.docx` file (up to 2 MiB; UTF-8 or UTF-16 for plain
+  text/Markdown, and bounded document-order paragraphs and tables for Word)
+  straight into the input box, asking before it replaces anything already
+  there. Three more crash-safe ways in, none of them native Explorer
+  drag-and-drop: `--import "path"` on the command line, an optional "Send to
+  Plume" entry in Explorer's right-click menu (off by default, in Settings),
+  and pasting a clipboard value that is itself a `.txt`/`.md`/`.docx` file
+  path, which offers to open the file rather than inserting the path as text.
+  Native Explorer drag-and-drop remains out of scope for this app's Tcl/Tk
+  build (see `ROADMAP.md`'s v1.18/v1.28/v1.32 entries). Without
+  `python-docx`, `.docx` import and export show a clear install message and
+  the file dialogs stay unchanged. **Export…** writes the working result as a
+  Markdown study sheet or (when `python-docx` is available, v1.97) a Word
+  (`.docx`) document with headings, alternatives, and inline word-diff runs.
 - Optional local history with favourites — including a one-click
   **☆ Favourite** on the main panel — per-entry **Copy** / **Reopen** /
   **Delete**, a **search box** (source text, translation and situation),
@@ -659,10 +664,11 @@ pip install pyinstaller
 pyinstaller plume.spec
 ```
 
-This produces `dist\Plume.exe`, bundling the CustomTkinter assets and both
-icons (`icon/icon-96.ico` as the Windows application icon; `icon/icon-96.png`
-alongside for shortcuts / tray). Confirm on a real Windows profile that
-configuration is written to `%LOCALAPPDATA%\Plume`.
+This produces `dist\Plume.exe`, bundling the CustomTkinter assets, `pystray`/Pillow
+for tray support, `python-docx` (with its Word templates for `.docx` import and
+export, v1.97), and both icons (`icon/icon-96.ico` as the Windows application icon;
+`icon/icon-96.png` alongside for shortcuts / tray). Confirm on a real Windows
+profile that configuration is written to `%LOCALAPPDATA%\Plume`.
 
 ---
 
