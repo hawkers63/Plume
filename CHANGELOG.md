@@ -12,6 +12,37 @@ This file was started on 22 November 2026 from the git commit subjects on
 
 ## [Unreleased]
 
+## [2.03] - 2026-12-17
+
+### Added
+- Pure portable-profile import preview helpers in `plume.py`:
+  `preview_portable_profile_import()`, `format_portable_profile_preview()`, and
+  `format_portable_profile_skipped_duplicates()` sharing a single planner
+  (`_plan_portable_profile_import`) with `merge_portable_profile()` so preview
+  counts, cap trims, and skipped-duplicate labels stay in exact parity with the
+  applied import without mutating config.
+- `PortableProfileImportDialog` modal preview in `SettingsDialog._import_profile`
+  offering a **Merge** (safe default) vs **Replace** mode switch, a Replace-mode
+  warning banner (no extra acknowledgement tick-box required), a full scrollable
+  list of every skipped duplicate grouped by section, and an always-visible note
+  confirming that API keys, privacy notices, local paths and capture regions are
+  never overwritten.
+- `SettingsDialog._sync_portable_controls()` so all open Settings controls for
+  portable collections and preferences stay synchronised immediately after an
+  import.
+- `tests/test_v203_portable_profile_import_ui.py` (12 tests) covering Merge and
+  Replace preview accuracy, full skipped-duplicate listing, omitted/empty
+  Replace-mode safeguards, `_PORTABLE_SECRET_KEYS` invariance, cap enforcement,
+  malformed/oversized rejection, parity with `merge_portable_profile`, and
+  `SettingsDialog._import_profile` wiring/cancellation safety.
+
+### Changed
+- In `mode="replace"`, collections omitted from an imported portable profile
+  `.json` file or left empty now leave the corresponding local collection
+  untouched as a safeguard.
+- `APP_VERSION` is `2.03`. `DEFAULT_CONFIG`, `plume_config.example.json`,
+  `_PORTABLE_SECRET_KEYS`, and all `WATCH_GATE_*` constants are unchanged.
+
 ## [2.02] - 2026-12-17
 
 ### Added

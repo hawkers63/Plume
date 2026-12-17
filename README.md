@@ -678,8 +678,11 @@ recovery prompt to replace it deliberately.
 Settings also controls placeholder protection (including the Keep as-is
 term list), local history, maximum message length, optional ElevenLabs voice
 configuration, whether Plume stays on top of other windows, and secret-free
-**Export profile… / Import profile…** backup and restore (v2.00, excluding
-API keys, privacy notices, and machine-local paths). An **About** panel at
+**Export profile… / Import profile…** backup and restore (v2.00; v2.03 adds
+a **Merge** vs **Replace** import preview dialogue with a full scrollable
+skipped-duplicate list, keeping omitted or empty collections untouched in
+Replace mode and always excluding API keys, privacy notices, local paths and
+capture regions). An **About** panel at
 the top of Settings shows the app name, current version and the copyright
 notice.
 

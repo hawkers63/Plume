@@ -128,7 +128,7 @@ except Exception:  # pragma: no cover
 # ===========================================================================
 
 APP_NAME = "Plume"
-APP_VERSION = "2.02"
+APP_VERSION = "2.03"
 APP_TITLE = "Plume \u2014 French \u2194 English conversation helper"
 # Ensure this release metadata aligns with COPYRIGHT and LICENSE.
 APP_COPYRIGHT = (
@@ -3822,114 +3822,257 @@ def read_portable_profile_file(path: str) -> dict:
     return parse_portable_profile(text)
 
 
+def _portable_collection_specs() -> tuple:
+    """Metadata and normalisers for every portable profile collection (v2.03)."""
+    return (
+        (
+            "user_writing_presets",
+            "Writing presets",
+            "writing preset",
+            "writing presets",
+            MAX_USER_WRITING_PRESETS,
+            normalise_user_writing_presets,
+            lambda p: p["name"].casefold(),
+            lambda p: p["name"],
+        ),
+        (
+            "conversation_presets",
+            "Conversation presets",
+            "conversation preset",
+            "conversation presets",
+            MAX_CONVERSATION_PRESETS,
+            normalise_conversation_presets,
+            lambda p: p["name"].casefold(),
+            lambda p: p["name"],
+        ),
+        (
+            "user_situation_presets",
+            "Saved situations",
+            "saved situation",
+            "saved situations",
+            MAX_USER_SITUATIONS,
+            normalise_user_situations,
+            lambda s: s.casefold(),
+            lambda s: s,
+        ),
+        (
+            "translation_glossary",
+            "Glossary",
+            "glossary entry",
+            "glossary entries",
+            GLOSSARY_MAX_ENTRIES,
+            normalise_glossary_entries,
+            lambda g: g["term"].casefold(),
+            lambda g: "{} = {}".format(g["term"], g["translation"]),
+        ),
+        (
+            "keep_as_is_terms",
+            "Keep-as-is terms",
+            "keep-as-is term",
+            "keep-as-is terms",
+            KEEP_AS_IS_MAX_TERMS,
+            normalise_keep_as_is_terms,
+            lambda t: t.casefold(),
+            lambda t: t,
+        ),
+        (
+            "phrasebooks",
+            "Phrasebooks",
+            "phrasebook",
+            "phrasebooks",
+            MAX_PHRASEBOOKS,
+            normalise_phrasebooks,
+            lambda b: b["name"].casefold(),
+            lambda b: b["name"],
+        ),
+    )
+
+
+def _plan_portable_profile_import(
+    current_config: dict, incoming_settings: dict, *, mode: str = "merge"
+) -> tuple:
+    """Compute both the resulting config and a detailed preview without mutating inputs (v2.03).
+
+    In ``replace`` mode, any collection omitted from *incoming_settings* or left
+    empty remains untouched locally as a safeguard. Secret, consent, local path,
+    and capture-region keys in ``_PORTABLE_SECRET_KEYS`` are never overwritten.
+    """
+    if mode not in ("merge", "replace"):
+        raise ValueError("Unsupported portable profile import mode: {!r}".format(mode))
+    updated = dict(current_config or DEFAULT_CONFIG)
+    clean = _normalise_portable_settings(incoming_settings)
+    replace = mode == "replace"
+
+    summary = {}
+    sections = {}
+    total_added = 0
+    total_skipped = 0
+    total_cap_trimmed = 0
+    total_replaced_collections = 0
+    untouched_collections = []
+
+    for (
+        key,
+        title,
+        singular,
+        plural,
+        max_cap,
+        normaliser,
+        key_fn,
+        label_fn,
+    ) in _portable_collection_specs():
+        existing = list(normaliser(updated.get(key)))
+        existing_count = len(existing)
+        present = key in clean
+        incoming_items = list(clean.get(key) or []) if present else []
+
+        if not present:
+            sections[key] = {
+                "label": title,
+                "singular": singular,
+                "plural": plural,
+                "present": False,
+                "untouched": True,
+                "existing_count": existing_count,
+                "added": 0,
+                "replaced": 0,
+                "previous_replaced": 0,
+                "resulting_count": existing_count,
+                "skipped_duplicates": [],
+                "skipped_count": 0,
+                "cap_trimmed": 0,
+            }
+            if replace:
+                untouched_collections.append(title)
+            continue
+
+        if replace and not incoming_items:
+            # Safeguard (v2.03): empty collections in Replace mode leave local items untouched.
+            summary[key] = 0
+            sections[key] = {
+                "label": title,
+                "singular": singular,
+                "plural": plural,
+                "present": True,
+                "untouched": True,
+                "existing_count": existing_count,
+                "added": 0,
+                "replaced": 0,
+                "previous_replaced": 0,
+                "resulting_count": existing_count,
+                "skipped_duplicates": [],
+                "skipped_count": 0,
+                "cap_trimmed": 0,
+            }
+            untouched_collections.append(title)
+            continue
+
+        base = [] if replace else list(existing)
+        seen = {key_fn(item) for item in base}
+        added = 0
+        skipped_duplicates = []
+        cap_trimmed = 0
+        for item in incoming_items:
+            item_key = key_fn(item)
+            if item_key in seen:
+                skipped_duplicates.append(label_fn(item))
+                continue
+            if len(base) >= max_cap:
+                cap_trimmed += 1
+                continue
+            base.append(item)
+            seen.add(item_key)
+            added += 1
+
+        final_items = normaliser(base)
+        updated[key] = final_items
+        summary[key] = added
+        replaced_count = added if replace else 0
+        previous_replaced = existing_count if replace else 0
+        if replace:
+            total_replaced_collections += 1
+        total_added += added
+        total_skipped += len(skipped_duplicates)
+        total_cap_trimmed += cap_trimmed
+        sections[key] = {
+            "label": title,
+            "singular": singular,
+            "plural": plural,
+            "present": True,
+            "untouched": (not replace and added == 0),
+            "existing_count": existing_count,
+            "added": added,
+            "replaced": replaced_count,
+            "previous_replaced": previous_replaced,
+            "resulting_count": len(final_items),
+            "skipped_duplicates": skipped_duplicates,
+            "skipped_count": len(skipped_duplicates),
+            "cap_trimmed": cap_trimmed,
+        }
+
+    pref_present = 0
+    pref_changed_keys = []
+    pref_unchanged_keys = []
+    for key in _PORTABLE_PREFERENCE_KEYS:
+        if key in clean and key not in _PORTABLE_SECRET_KEYS:
+            old_val = updated.get(key, DEFAULT_CONFIG.get(key))
+            new_val = clean[key]
+            updated[key] = new_val
+            pref_present += 1
+            if old_val != new_val:
+                pref_changed_keys.append(key)
+            else:
+                pref_unchanged_keys.append(key)
+    summary["preferences"] = pref_present
+
+    preview = {
+        "mode": mode,
+        "summary": summary,
+        "sections": sections,
+        "preferences": {
+            "present": pref_present,
+            "changed": len(pref_changed_keys),
+            "unchanged": len(pref_unchanged_keys),
+            "changed_keys": pref_changed_keys,
+        },
+        "total_added": total_added,
+        "total_skipped_duplicates": total_skipped,
+        "total_cap_trimmed": total_cap_trimmed,
+        "total_replaced_collections": total_replaced_collections,
+        "untouched_collections": untouched_collections,
+        "secrets_preserved": True,
+    }
+    return updated, summary, preview
+
+
+def preview_portable_profile_import(
+    current_config: dict, incoming_settings: dict, *, mode: str = "merge"
+) -> dict:
+    """Inspect a portable profile against *current_config* without mutating it (v2.03).
+
+    Returns a structured preview dict containing per-section additions,
+    replacements, skipped-duplicate labels, cap-trimmed counts, preference
+    changes, and ``summary`` matching ``merge_portable_profile``.
+    """
+    _updated, _summary, preview = _plan_portable_profile_import(
+        current_config, incoming_settings, mode=mode
+    )
+    return preview
+
+
 def merge_portable_profile(
     current_config: dict, incoming_settings: dict, *, mode: str = "merge"
 ) -> tuple:
-    """Apply *incoming_settings* onto a copy of *current_config* (v2.00).
+    """Apply *incoming_settings* onto a copy of *current_config* (v2.00, v2.03).
 
     Returns (updated_config, summary_counts). Never alters secret, consent, or
-    machine-local keys regardless of *mode* ("merge" or "replace").
+    machine-local keys regardless of *mode* ("merge" or "replace"). In replace
+    mode, collections omitted or left empty in *incoming_settings* leave the
+    corresponding local collection untouched.
     """
-    updated = dict(current_config or DEFAULT_CONFIG)
-    clean = _normalise_portable_settings(incoming_settings)
-    summary = {}
-    replace = mode == "replace"
-
-    if "user_writing_presets" in clean:
-        base = [] if replace else list(updated.get("user_writing_presets") or [])
-        seen = {
-            p["name"].casefold()
-            for p in base
-            if isinstance(p, dict) and p.get("name")
-        }
-        added = 0
-        for item in clean["user_writing_presets"]:
-            if item["name"].casefold() not in seen and len(base) < MAX_USER_WRITING_PRESETS:
-                base.append(item)
-                seen.add(item["name"].casefold())
-                added += 1
-        updated["user_writing_presets"] = normalise_user_writing_presets(base)
-        summary["user_writing_presets"] = added
-
-    if "conversation_presets" in clean:
-        base = [] if replace else list(updated.get("conversation_presets") or [])
-        seen = {
-            p["name"].casefold()
-            for p in base
-            if isinstance(p, dict) and p.get("name")
-        }
-        added = 0
-        for item in clean["conversation_presets"]:
-            if item["name"].casefold() not in seen and len(base) < MAX_CONVERSATION_PRESETS:
-                base.append(item)
-                seen.add(item["name"].casefold())
-                added += 1
-        updated["conversation_presets"] = normalise_conversation_presets(base)
-        summary["conversation_presets"] = added
-
-    if "user_situation_presets" in clean:
-        base = [] if replace else list(updated.get("user_situation_presets") or [])
-        seen = {s.casefold() for s in base if isinstance(s, str)}
-        added = 0
-        for item in clean["user_situation_presets"]:
-            if item.casefold() not in seen and len(base) < MAX_USER_SITUATIONS:
-                base.append(item)
-                seen.add(item.casefold())
-                added += 1
-        updated["user_situation_presets"] = normalise_user_situations(base)
-        summary["user_situation_presets"] = added
-
-    if "translation_glossary" in clean:
-        base = [] if replace else list(updated.get("translation_glossary") or [])
-        seen = {
-            g["term"].casefold()
-            for g in base
-            if isinstance(g, dict) and g.get("term")
-        }
-        added = 0
-        for item in clean["translation_glossary"]:
-            key = item["term"].casefold()
-            if key not in seen and len(base) < GLOSSARY_MAX_ENTRIES:
-                base.append(item)
-                seen.add(key)
-                added += 1
-        updated["translation_glossary"] = normalise_glossary_entries(base)
-        summary["translation_glossary"] = added
-
-    if "keep_as_is_terms" in clean:
-        base = [] if replace else list(updated.get("keep_as_is_terms") or [])
-        seen = {t.casefold() for t in base if isinstance(t, str)}
-        added = 0
-        for term in clean["keep_as_is_terms"]:
-            if term.casefold() not in seen:
-                base.append(term)
-                seen.add(term.casefold())
-                added += 1
-        updated["keep_as_is_terms"] = normalise_keep_as_is_terms(base)
-        summary["keep_as_is_terms"] = added
-
-    if "phrasebooks" in clean:
-        base = [] if replace else list(updated.get("phrasebooks") or [])
-        seen = {
-            b["name"].casefold()
-            for b in base
-            if isinstance(b, dict) and b.get("name")
-        }
-        added = 0
-        for book in clean["phrasebooks"]:
-            if book["name"].casefold() not in seen and len(base) < MAX_PHRASEBOOKS:
-                base.append(book)
-                seen.add(book["name"].casefold())
-                added += 1
-        updated["phrasebooks"] = normalise_phrasebooks(base)
-        summary["phrasebooks"] = added
-
-    pref_count = 0
-    for key in _PORTABLE_PREFERENCE_KEYS:
-        if key in clean and key not in _PORTABLE_SECRET_KEYS:
-            updated[key] = clean[key]
-            pref_count += 1
-    summary["preferences"] = pref_count
+    updated, summary, _preview = _plan_portable_profile_import(
+        current_config, incoming_settings, mode=mode
+    )
     return updated, summary
 
 
@@ -3952,6 +4095,115 @@ def format_portable_profile_summary(summary: dict) -> str:
     if not parts:
         return "No new presets, terms or preferences found in this profile."
     return "Import {}?".format(", ".join(parts))
+
+
+def format_portable_profile_preview(preview: dict) -> str:
+    """Mode-aware British English impact summary for the import preview dialogue (v2.03)."""
+    if not isinstance(preview, dict):
+        return "No preview available."
+    mode = preview.get("mode", "merge")
+    sections = preview.get("sections") or {}
+    prefs = preview.get("preferences") or {}
+    lines = []
+
+    if mode == "replace":
+        for key in _PORTABLE_COLLECTION_KEYS:
+            info = sections.get(key)
+            if not info or info.get("untouched"):
+                continue
+            added = int(info.get("added") or 0)
+            prev = int(info.get("previous_replaced") or 0)
+            trimmed = int(info.get("cap_trimmed") or 0)
+            item_word = info["singular"] if added == 1 else info["plural"]
+            line = "\u2022 {}: replace {} existing with {} imported {}".format(
+                info["label"], prev, added, item_word
+            )
+            if trimmed > 0:
+                line += " ({} trimmed at limit)".format(trimmed)
+            lines.append(line)
+        untouched = list(preview.get("untouched_collections") or [])
+        if untouched:
+            lines.append(
+                "\u2022 Left untouched (omitted or empty in file): {}".format(
+                    ", ".join(untouched)
+                )
+            )
+    else:
+        for key in _PORTABLE_COLLECTION_KEYS:
+            info = sections.get(key)
+            if not info or not info.get("present"):
+                continue
+            added = int(info.get("added") or 0)
+            skipped = int(info.get("skipped_count") or 0)
+            trimmed = int(info.get("cap_trimmed") or 0)
+            total = int(info.get("resulting_count") or 0)
+            if added == 0 and skipped == 0 and trimmed == 0:
+                continue
+            details = []
+            if added > 0:
+                details.append("+{} added ({} total)".format(added, total))
+            else:
+                details.append("0 added ({} total)".format(total))
+            if skipped > 0:
+                details.append(
+                    "{} duplicate{} skipped".format(
+                        skipped, "" if skipped == 1 else "s"
+                    )
+                )
+            if trimmed > 0:
+                details.append("{} trimmed at limit".format(trimmed))
+            lines.append("\u2022 {}: {}".format(info["label"], ", ".join(details)))
+
+    pref_present = int(prefs.get("present") or 0)
+    pref_changed = int(prefs.get("changed") or 0)
+    pref_unchanged = int(prefs.get("unchanged") or 0)
+    if pref_present > 0:
+        if pref_changed > 0 and pref_unchanged > 0:
+            lines.append(
+                "\u2022 Preferences: {} updated ({} already matching)".format(
+                    pref_changed, pref_unchanged
+                )
+            )
+        elif pref_changed > 0:
+            lines.append(
+                "\u2022 Preferences: {} updated".format(pref_changed)
+            )
+        else:
+            lines.append(
+                "\u2022 Preferences: {} already matching (no changes)".format(
+                    pref_unchanged
+                )
+            )
+
+    if not lines:
+        return "No new presets, terms or preference changes found in this profile."
+    return "\n".join(lines)
+
+
+def format_portable_profile_skipped_duplicates(preview: dict) -> str:
+    """Full scrollable list of every skipped duplicate, grouped by section (v2.03)."""
+    if not isinstance(preview, dict):
+        return "No duplicate items will be skipped."
+    sections = preview.get("sections") or {}
+    blocks = []
+    for key in _PORTABLE_COLLECTION_KEYS:
+        info = sections.get(key)
+        if not info:
+            continue
+        dups = list(info.get("skipped_duplicates") or [])
+        if not dups:
+            continue
+        header = "{} ({} skipped):".format(info["label"], len(dups))
+        items = ["  \u2022 {}".format(name) for name in dups]
+        blocks.append("\n".join([header] + items))
+    if not blocks:
+        if preview.get("mode") == "replace":
+            return (
+                "No duplicate items skipped (Replace mode replaces non-empty "
+                "sections instead of merging)."
+            )
+        return "No duplicate items will be skipped."
+    return "\n\n".join(blocks)
 
 
 # ---------------------------------------------------------------------------
@@ -10423,6 +10675,214 @@ def adopt_main_translation(current_main, candidate):
 
 if GUI_AVAILABLE:
 
+    class PortableProfileImportDialog(ctk.CTkToplevel):
+        """Modal preview dialogue for Portable Profile Merge vs Replace import (v2.03)."""
+
+        def __init__(self, master, current_config, incoming_settings, *, filename=""):
+            super().__init__(master)
+            self._current_config = dict(current_config or DEFAULT_CONFIG)
+            self._incoming_settings = dict(incoming_settings or {})
+            self.selected_mode = None
+            self._last_preview = None
+
+            self.title("Import Plume profile")
+            self.geometry("580x560")
+            self.minsize(480, 460)
+            self.transient(master)
+            self.grid_columnconfigure(0, weight=1)
+            self.grid_rowconfigure(5, weight=1)
+
+            self.bind("<Escape>", lambda _e: self._cancel())
+            self.protocol("WM_DELETE_WINDOW", self._cancel)
+
+            pad_x = 16
+            header_text = "Import Plume profile"
+            if filename:
+                header_text = "Import Plume profile \u2014 {}".format(filename)
+            ctk.CTkLabel(
+                self,
+                text=header_text,
+                font=ctk.CTkFont(size=16, weight="bold"),
+                anchor="w",
+            ).grid(row=0, column=0, sticky="ew", padx=pad_x, pady=(14, 6))
+
+            # Mode switch: Merge (safe default) vs Replace (opt-in).
+            mode_frame = ctk.CTkFrame(self, fg_color="transparent")
+            mode_frame.grid(row=1, column=0, sticky="ew", padx=pad_x, pady=(0, 6))
+            mode_frame.grid_columnconfigure(0, weight=1)
+            ctk.CTkLabel(
+                mode_frame,
+                text="Import mode",
+                font=ctk.CTkFont(size=13, weight="bold"),
+                anchor="w",
+            ).grid(row=0, column=0, sticky="w", pady=(0, 4))
+            self.mode_var = ctk.StringVar(value="merge")
+            self.merge_radio = ctk.CTkRadioButton(
+                mode_frame,
+                text="Merge (safe default \u2014 keep existing items and skip duplicates)",
+                variable=self.mode_var,
+                value="merge",
+                command=self._refresh_preview,
+            )
+            self.merge_radio.grid(row=1, column=0, sticky="w", pady=(0, 4))
+            self.replace_radio = ctk.CTkRadioButton(
+                mode_frame,
+                text="Replace (overwrite non-empty sections with imported items)",
+                variable=self.mode_var,
+                value="replace",
+                command=self._refresh_preview,
+            )
+            self.replace_radio.grid(row=2, column=0, sticky="w")
+
+            # Replace-mode warning banner (hidden in Merge mode; no extra tick-box).
+            self.warning_frame = ctk.CTkFrame(
+                self, fg_color=("#FFF3E0", "#3D2618"), corner_radius=6
+            )
+            self.warning_frame.grid(
+                row=2, column=0, sticky="ew", padx=pad_x, pady=(0, 6)
+            )
+            self.warning_frame.grid_columnconfigure(0, weight=1)
+            self.warning_label = ctk.CTkLabel(
+                self.warning_frame,
+                text=(
+                    "Warning: Replace mode overwrites your existing items in "
+                    "each non-empty section from this file. Sections omitted or "
+                    "empty in the file remain untouched."
+                ),
+                text_color=("#7A3E00", "#FFCC80"),
+                justify="left",
+                anchor="w",
+                wraplength=520,
+            )
+            self.warning_label.grid(
+                row=0, column=0, sticky="ew", padx=10, pady=8
+            )
+
+            # Mode-aware impact summary.
+            summary_frame = ctk.CTkFrame(self, fg_color="transparent")
+            summary_frame.grid(row=3, column=0, sticky="ew", padx=pad_x, pady=(0, 6))
+            summary_frame.grid_columnconfigure(0, weight=1)
+            self.summary_heading = ctk.CTkLabel(
+                summary_frame,
+                text="Preview",
+                font=ctk.CTkFont(size=13, weight="bold"),
+                anchor="w",
+            )
+            self.summary_heading.grid(row=0, column=0, sticky="w", pady=(0, 2))
+            self.summary_box = ctk.CTkTextbox(summary_frame, height=110)
+            self.summary_box.grid(row=1, column=0, sticky="ew")
+
+            # Full scrollable skipped-duplicate preview.
+            self.duplicates_heading = ctk.CTkLabel(
+                self,
+                text="Skipped duplicates",
+                font=ctk.CTkFont(size=13, weight="bold"),
+                anchor="w",
+            )
+            self.duplicates_heading.grid(
+                row=4, column=0, sticky="w", padx=pad_x, pady=(2, 2)
+            )
+            self.duplicates_box = ctk.CTkTextbox(self, height=130)
+            self.duplicates_box.grid(
+                row=5, column=0, sticky="nsew", padx=pad_x, pady=(0, 8)
+            )
+
+            # Always-visible privacy reassurance banner.
+            self.privacy_frame = ctk.CTkFrame(
+                self, fg_color=("#E8F5E9", "#1B3320"), corner_radius=6
+            )
+            self.privacy_frame.grid(
+                row=6, column=0, sticky="ew", padx=pad_x, pady=(0, 8)
+            )
+            self.privacy_frame.grid_columnconfigure(0, weight=1)
+            self.privacy_label = ctk.CTkLabel(
+                self.privacy_frame,
+                text=(
+                    "Protected: API keys, privacy notices, local paths and "
+                    "capture regions are never overwritten in either mode."
+                ),
+                text_color=("#1B5E20", "#A5D6A7"),
+                justify="left",
+                anchor="w",
+                wraplength=520,
+            )
+            self.privacy_label.grid(
+                row=0, column=0, sticky="ew", padx=10, pady=6
+            )
+
+            # Footer buttons.
+            btn_row = ctk.CTkFrame(self, fg_color="transparent")
+            btn_row.grid(row=7, column=0, sticky="ew", padx=pad_x, pady=(0, 14))
+            btn_row.grid_columnconfigure(0, weight=1)
+            self.cancel_btn = ctk.CTkButton(
+                btn_row,
+                text="Cancel",
+                fg_color="gray30",
+                command=self._cancel,
+            )
+            self.cancel_btn.grid(row=0, column=1, padx=(0, 8))
+            self.confirm_btn = ctk.CTkButton(
+                btn_row,
+                text="Import (Merge)",
+                command=self._confirm,
+            )
+            self.confirm_btn.grid(row=0, column=2)
+
+            self._refresh_preview()
+            try:
+                self.grab_set()
+                self.focus_force()
+            except tk.TclError:
+                pass
+
+        @staticmethod
+        def _set_readonly_text(textbox, text: str):
+            textbox.configure(state="normal")
+            textbox.delete("1.0", "end")
+            textbox.insert("1.0", text)
+            textbox.configure(state="disabled")
+
+        def _refresh_preview(self):
+            mode = self.mode_var.get()
+            if mode not in ("merge", "replace"):
+                mode = "merge"
+            preview = preview_portable_profile_import(
+                self._current_config, self._incoming_settings, mode=mode
+            )
+            self._last_preview = preview
+            if mode == "replace":
+                self.warning_frame.grid()
+                self.summary_heading.configure(text="Replace impact preview")
+                self.confirm_btn.configure(text="Import (Replace)")
+            else:
+                self.warning_frame.grid_remove()
+                self.summary_heading.configure(text="Merge preview")
+                self.confirm_btn.configure(text="Import (Merge)")
+
+            self._set_readonly_text(
+                self.summary_box, format_portable_profile_preview(preview)
+            )
+            dup_count = int(preview.get("total_skipped_duplicates") or 0)
+            if dup_count > 0:
+                self.duplicates_heading.configure(
+                    text="Skipped duplicates ({})".format(dup_count)
+                )
+            else:
+                self.duplicates_heading.configure(text="Skipped duplicates")
+            self._set_readonly_text(
+                self.duplicates_box,
+                format_portable_profile_skipped_duplicates(preview),
+            )
+
+        def _confirm(self):
+            mode = self.mode_var.get()
+            self.selected_mode = mode if mode in ("merge", "replace") else "merge"
+            self.destroy()
+
+        def _cancel(self):
+            self.selected_mode = None
+            self.destroy()
+
     class SettingsDialog(ctk.CTkToplevel):
         """Modal-ish settings window. Applies changes to the next request."""
 
@@ -11236,8 +11696,65 @@ if GUI_AVAILABLE:
                 text="Profile exported (API keys and privacy notices excluded)."
             )
 
+        def _ask_import_mode(self, incoming_settings: dict, *, filename: str = ""):
+            """Show the Merge/Replace import preview dialogue and return the chosen mode or None."""
+            dialog = PortableProfileImportDialog(
+                self, self._config, incoming_settings, filename=filename
+            )
+            self.wait_window(dialog)
+            return dialog.selected_mode
+
+        def _sync_portable_controls(self, merged: dict):
+            """Synchronise open SettingsDialog widgets with newly imported portable fields (v2.03)."""
+            keep_box = getattr(self, "keep_as_is_box", None)
+            if keep_box is not None:
+                keep_box.delete("1.0", "end")
+                if merged.get("keep_as_is_terms"):
+                    keep_box.insert("1.0", "\n".join(merged["keep_as_is_terms"]))
+            glossary_box = getattr(self, "glossary_box", None)
+            if glossary_box is not None:
+                glossary_box.delete("1.0", "end")
+                if merged.get("translation_glossary"):
+                    glossary_box.insert(
+                        "1.0", glossary_entries_to_text(merged["translation_glossary"])
+                    )
+            bool_vars = (
+                ("stream_responses_var", "stream_responses"),
+                ("preserve_pitch_var", "preserve_speech_pitch"),
+                ("french_typography_var", "french_typography"),
+                ("zone_address_sender_var", "capture_zone_address_sender"),
+                ("reply_lowercase_var", "capture_reply_lowercase"),
+            )
+            for attr, key in bool_vars:
+                var = getattr(self, attr, None)
+                if var is not None and key in merged:
+                    var.set(bool(merged.get(key)))
+            reply_tone_var = getattr(self, "reply_tone_var", None)
+            if reply_tone_var is not None and "reply_tone" in merged:
+                reply_tone_var.set(coerce_reply_tone(merged.get("reply_tone")))
+            banner_corner_var = getattr(self, "banner_corner_var", None)
+            if banner_corner_var is not None and "banner_corner" in merged:
+                banner_corner_var.set(coerce_banner_corner(merged.get("banner_corner")))
+            reply_emoticon_var = getattr(self, "reply_emoticon_var", None)
+            if reply_emoticon_var is not None and "capture_reply_emoticon" in merged:
+                reply_emoticon_var.set(
+                    chat_reply_emoticon_display(merged.get("capture_reply_emoticon"))
+                )
+            reply_inst_entry = getattr(self, "reply_instruction_entry", None)
+            if reply_inst_entry is not None and "reply_instruction" in merged:
+                reply_inst_entry.delete(0, "end")
+                reply_inst_entry.insert(
+                    0, coerce_reply_instruction(merged.get("reply_instruction"))
+                )
+            pb_entry = getattr(self, "phrasebook_book_entry", None)
+            if pb_entry is not None and "phrasebook_save_book" in merged:
+                pb_entry.delete(0, "end")
+                pb_entry.insert(
+                    0, coerce_phrasebook_save_book(merged.get("phrasebook_save_book"))
+                )
+
         def _import_profile(self):
-            """Merge a secret-free portable profile JSON file into settings (v2.00)."""
+            """Import a secret-free portable profile JSON file with Merge/Replace preview (v2.00, v2.03)."""
             path = filedialog.askopenfilename(
                 parent=self,
                 title="Import Plume profile",
@@ -11247,34 +11764,30 @@ if GUI_AVAILABLE:
                 return
             try:
                 incoming = read_portable_profile_file(path)
-                merged, summary = merge_portable_profile(
-                    self._config, incoming, mode="merge"
-                )
+                preview_portable_profile_import(self._config, incoming, mode="merge")
             except ValueError as exc:
                 self.status_label.configure(text=str(exc))
                 return
-            prompt = (
-                format_portable_profile_summary(summary)
-                + "\n\nAPI keys and privacy settings are never changed."
+            selected_mode = self._ask_import_mode(
+                incoming, filename=os.path.basename(path)
             )
-            if not messagebox.askyesno("Import Plume profile", prompt, parent=self):
+            if selected_mode not in ("merge", "replace"):
                 return
             try:
+                merged, summary = merge_portable_profile(
+                    self._config, incoming, mode=selected_mode
+                )
                 save_config(merged)
-            except ConfigError as exc:
+            except (ValueError, ConfigError) as exc:
                 self.status_label.configure(text=str(exc))
                 return
             self._config = merged
-            self.keep_as_is_box.delete("1.0", "end")
-            if merged.get("keep_as_is_terms"):
-                self.keep_as_is_box.insert("1.0", "\n".join(merged["keep_as_is_terms"]))
-            self.glossary_box.delete("1.0", "end")
-            if merged.get("translation_glossary"):
-                self.glossary_box.insert(
-                    "1.0", glossary_entries_to_text(merged["translation_glossary"])
-                )
+            self._sync_portable_controls(merged)
             self._on_save(merged)
-            self.status_label.configure(text="Profile imported.")
+            mode_label = "Replace" if selected_mode == "replace" else "Merge"
+            self.status_label.configure(
+                text="Profile imported ({}).".format(mode_label)
+            )
 
         def _detect_models(self):
             self.detect_btn.configure(state="disabled", text="\u2026")
