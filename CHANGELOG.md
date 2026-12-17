@@ -12,6 +12,13 @@ This file was started on 22 November 2026 from the git commit subjects on
 
 ## [Unreleased]
 
+## [1.97] - 2026-12-17
+
+- **Optional Word (`.docx`) dependency:** `python-docx` is imported defensively behind `DOCX_AVAILABLE`. Plume runs unchanged without it, showing clear install instructions (`pip install python-docx`) if a `.docx` file is imported or exported, and keeping the Open and Export file dialogs unchanged. On Hawkeye, `python-docx` is installed and bundled in `plume.spec` (alongside its template XML files and the existing strict `pystray`/Pillow guard).
+- **Word (`.docx`) import:** `read_docx_text()` refuses archives over 2 MiB before opening, checks uncompressed archive size against a 20 MiB zip-bomb guard, reads paragraphs and table cells in true document order joined with newlines (deduplicating merged cells), stops early once extracted text passes the character limit, normalises line endings, rejects NUL characters, validates with `validate_source_size()` without silent truncation, and reports clear errors for damaged or non-Word files. Routed through **Open file**, `--import`, Explorer **Send to Plume**, and pasted file paths; `*.docx` appears in the Open file dialog only when `DOCX_AVAILABLE`.
+- **Word (`.docx`) export:** `export_result_to_docx()` writes a formatted Word study sheet with headings, optional Situation, source, an inline English proofreading diff when **Correct English then translate** made changes, main translation, the five alternatives with italic meaning checks, and a trailing inline diff paragraph using Word strikethrough and bold runs built from v1.95's `inline_diff_segments()`. Written atomically through a temporary sibling file and `os.replace`, leaving no partial file on failure. **Word document (`*.docx`)** appears in the Export translation dialog only when `DOCX_AVAILABLE`.
+- No new config keys. `APP_VERSION` 1.97. Tests: `tests/test_v197_docx_import_export.py`.
+
 ## [1.96] - 2026-12-17
 
 - **More dropped connections are retried:** a dropped keep-alive or proxy header (`BadStatusLine`, `ResponseNotReady`) is now retried like a timeout instead of surfacing as an unexpected error.

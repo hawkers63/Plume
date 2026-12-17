@@ -36,13 +36,25 @@ except ImportError as exc:
         "(pip install pystray pillow). Import failed: {}".format(exc)
     )
 
-hiddenimports = ["customtkinter", "pystray", "pystray._win32", "PIL"]
+hiddenimports = ["customtkinter", "pystray", "pystray._win32", "PIL", "docx", "lxml", "lxml.etree", "lxml._elementpath"]
+
+# Word (.docx) import and export (v1.97): bundle python-docx and its template
+# XML files in the frozen executable, and stop clearly if it is not installed.
+try:
+    import docx  # noqa: F401
+except ImportError as exc:
+    raise SystemExit(
+        "plume.spec: python-docx must be installed to build Plume "
+        "(pip install python-docx). Import failed: {}".format(exc)
+    )
+
+docx_datas = collect_data_files("docx")
 
 a = Analysis(
     ["plume.py"],
     pathex=[],
     binaries=[],
-    datas=ctk_datas + icon_datas,
+    datas=ctk_datas + icon_datas + docx_datas,
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},

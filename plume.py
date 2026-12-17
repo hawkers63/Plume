@@ -59,6 +59,7 @@ import urllib.error
 import urllib.request
 import uuid
 import wave
+import zipfile
 from collections import Counter, namedtuple
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -110,13 +111,24 @@ try:  # pragma: no cover - environment-dependent
 except Exception:  # pragma: no cover
     _plume_ocr = None
 
+# Word (.docx) import and export (v1.97): optional extra. Plume imports and
+# runs as before without python-docx; .docx files then explain how to install
+# it and the Open/Export file dialogs stay unchanged.
+try:  # pragma: no cover - environment-dependent
+    import docx as _docx
+
+    DOCX_AVAILABLE = True
+except Exception:  # pragma: no cover
+    _docx = None
+    DOCX_AVAILABLE = False
+
 
 # ===========================================================================
 # 1. Application constants and configuration paths
 # ===========================================================================
 
 APP_NAME = "Plume"
-APP_VERSION = "1.96"
+APP_VERSION = "1.97"
 APP_TITLE = "Plume \u2014 French \u2194 English conversation helper"
 # Ensure this release metadata aligns with COPYRIGHT and LICENSE.
 APP_COPYRIGHT = (
@@ -4641,6 +4653,187 @@ def build_comparison_clipboard(source_text, translation, pre_correction="") -> t
     return "\n".join(html_parts), "\n\n".join(plain_parts)
 
 
+# --- Optional Word (.docx) import and export helpers (v1.97) ----------------
+_DOCX_IMPORT_MISSING_MESSAGE = (
+    "Word (.docx) import needs python-docx. Install it with: "
+    "pip install python-docx"
+)
+_DOCX_EXPORT_MISSING_MESSAGE = (
+    "Word (.docx) export needs python-docx. Install it with: "
+    "pip install python-docx"
+)
+_DOCX_XML_ILLEGAL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+
+
+def open_source_filetypes() -> list:
+    """Filetypes for the Open source file dialog (v1.97).
+
+    Includes *.docx only when python-docx is available; otherwise the dialog
+    stays identical to earlier versions.
+    """
+    if DOCX_AVAILABLE and _docx is not None:
+        return [
+            ("Text, Markdown and Word", "*.txt *.md *.docx"),
+            ("Word documents", "*.docx"),
+            ("Text and Markdown", "*.txt *.md"),
+            ("All files", "*.*"),
+        ]
+    return [("Text and Markdown", "*.txt *.md"), ("All files", "*.*")]
+
+
+def export_result_filetypes() -> list:
+    """Filetypes for the Export translation dialog (v1.97).
+
+    Includes Word document (*.docx) only when python-docx is available.
+    """
+    types = [("Markdown study sheet", "*.md")]
+    if DOCX_AVAILABLE and _docx is not None:
+        types.append(("Word document", "*.docx"))
+    return types
+
+
+def _docx_safe_text(text) -> str:
+    """Normalise line endings and strip XML-illegal control characters."""
+    if not isinstance(text, str):
+        return ""
+    cleaned = _normalise_newlines(text)
+    return _DOCX_XML_ILLEGAL_RE.sub("", cleaned)
+
+
+def _add_docx_diff_runs(paragraph, chunk: str, *,
+                        strike: bool = False, bold: bool = False) -> None:
+    """Add *chunk* to *paragraph*, keeping spaces and newlines unmarked."""
+    pieces = chunk.split("\n")
+    for index, piece in enumerate(pieces):
+        if index > 0:
+            paragraph.add_run("\n")
+        core = piece.strip()
+        if not core:
+            if piece:
+                paragraph.add_run(piece)
+            continue
+        lead = piece[: len(piece) - len(piece.lstrip())]
+        trail = piece[len(piece.rstrip()) :]
+        if lead:
+            paragraph.add_run(lead)
+        run = paragraph.add_run(core)
+        if strike:
+            run.font.strike = True
+        if bold:
+            run.bold = True
+        if trail:
+            paragraph.add_run(trail)
+
+
+def _append_inline_diff_runs(paragraph, before: str, after: str) -> None:
+    """Populate *paragraph* from v1.95's inline_diff_segments with Word
+    strikethrough (removed) and bold (added) runs."""
+    for tag, old, new in inline_diff_segments(before, after):
+        if tag == "equal":
+            if old:
+                paragraph.add_run(old)
+            continue
+        if not old.strip() and not new.strip():
+            if new:
+                paragraph.add_run(new)
+            continue
+        if old.strip():
+            old_part = old.rstrip() if new.strip() else old
+            _add_docx_diff_runs(paragraph, old_part, strike=True)
+            if new.strip():
+                paragraph.add_run(" ")
+        if new.strip():
+            new_part = new.lstrip() if old.strip() else new
+            _add_docx_diff_runs(paragraph, new_part, bold=True)
+
+
+def export_result_to_docx(
+    path: str,
+    source_text: str,
+    result: dict,
+    situation: str = "",
+    pre_correction: str = "",
+) -> None:
+    """Feature-gated atomic Word (.docx) study-sheet export (v1.97).
+
+    Writes headings, optional situation, source, optional English proofreading
+    inline diff (when Correct English changed the source), main translation,
+    five alternatives with italic meaning checks, and an inline diff paragraph
+    built from v1.95's inline_diff_segments using Word strikethrough and bold.
+    Saves atomically through a temporary sibling file and os.replace.
+    """
+    if not DOCX_AVAILABLE or _docx is None:
+        raise ValueError(_DOCX_EXPORT_MISSING_MESSAGE)
+
+    safe_source = _docx_safe_text(source_text)
+    safe_situation = _docx_safe_text(situation).strip()
+    safe_pre = _docx_safe_text(pre_correction)
+    data = result if isinstance(result, dict) else {}
+    safe_main = _docx_safe_text(data.get("main_translation") or "")
+
+    doc = _docx.Document()
+    doc.add_heading("Plume translation", level=1)
+    if safe_situation:
+        sit_para = doc.add_paragraph()
+        sit_para.add_run("Situation: ").bold = True
+        sit_para.add_run(safe_situation)
+
+    doc.add_heading("Source", level=2)
+    doc.add_paragraph(safe_source)
+
+    if proofreading_changed(safe_pre, safe_source):
+        doc.add_heading("English corrections", level=2)
+        proof_para = doc.add_paragraph()
+        _append_inline_diff_runs(proof_para, safe_pre, safe_source)
+
+    doc.add_heading("Main translation", level=2)
+    doc.add_paragraph(safe_main)
+
+    variations = data.get("variations") or []
+    valid_variations = [var for var in variations if isinstance(var, dict)]
+    if valid_variations:
+        doc.add_heading("Alternatives", level=2)
+        for idx, var in enumerate(valid_variations, start=1):
+            para = doc.add_paragraph()
+            trans = _docx_safe_text(var.get("translation") or "")
+            meaning = _docx_safe_text(var.get("english_meaning_check") or "")
+            if meaning:
+                para.add_run("{}. {} ".format(idx, trans))
+                run = para.add_run("\u2014 {}".format(meaning))
+                run.italic = True
+            else:
+                para.add_run("{}. {}".format(idx, trans))
+
+    if safe_source.strip() != safe_main.strip() and (
+        safe_source.strip() or safe_main.strip()
+    ):
+        doc.add_heading("Diff", level=2)
+        note_para = doc.add_paragraph()
+        note_run = note_para.add_run(_DIFF_CROSS_LANGUAGE_NOTE)
+        note_run.italic = True
+        diff_para = doc.add_paragraph()
+        _append_inline_diff_runs(diff_para, safe_source, safe_main)
+
+    directory = os.path.dirname(os.path.abspath(path)) or "."
+    os.makedirs(directory, exist_ok=True)
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            dir=directory,
+            delete=False,
+            prefix=os.path.basename(path) + ".",
+            suffix=".tmp",
+        ) as handle:
+            tmp_path = handle.name
+        doc.save(tmp_path)
+        os.replace(tmp_path, path)
+        tmp_path = None
+    finally:
+        if tmp_path:
+            with contextlib.suppress(OSError):
+                os.remove(tmp_path)
+
+
 # ===========================================================================
 # 3. Input protection and deterministic validation helpers
 # ===========================================================================
@@ -5185,29 +5378,164 @@ def validate_source_size(text: str, limit: int = DEFAULT_MAX_INPUT_CHARS):
 
 
 IMPORT_BYTE_LIMIT = 2 * 1024 * 1024
+DOCX_MAX_UNCOMPRESSED_BYTES = 20 * 1024 * 1024  # zip-bomb guard (10x archive cap)
+
+
+def _iter_docx_blocks(document):
+    """Yield top-level paragraphs and tables in document order.
+
+    Uses python-docx's iter_inner_content() when present so interleaved
+    paragraphs and tables stay in their true document order, and falls back
+    to paragraphs then tables for minimal stubs or older builds.
+    """
+    iterator = getattr(document, "iter_inner_content", None)
+    if callable(iterator):
+        yield from iterator()
+        return
+    for paragraph in getattr(document, "paragraphs", ()) or ():
+        yield paragraph
+    for table in getattr(document, "tables", ()) or ():
+        yield table
+
+
+def read_docx_text(path: str, character_limit: int) -> str:
+    """Extract plain text from a bounded .docx document via python-docx (v1.97).
+
+    Refuses files over IMPORT_BYTE_LIMIT (2 MiB) before opening, guards against
+    zip bombs (both uncompressed archive size and early stopping once extracted
+    text passes *character_limit*), reads paragraphs and table cells in
+    document order joined with newlines, normalises line endings, rejects NUL
+    characters, and validates against validate_source_size() with no silent
+    truncation.
+    """
+    if not DOCX_AVAILABLE or _docx is None:
+        raise ValueError(_DOCX_IMPORT_MISSING_MESSAGE)
+    if os.path.isdir(path):
+        raise ValueError("Choose a file rather than a folder.")
+    try:
+        size = os.path.getsize(path)
+    except OSError as exc:
+        raise ValueError("The Word document could not be opened.") from exc
+    if size > IMPORT_BYTE_LIMIT:
+        raise ValueError("The file exceeds the 2 MiB import limit.")
+    try:
+        with open(path, "rb") as source:
+            raw = source.read(IMPORT_BYTE_LIMIT + 1)
+    except OSError as exc:
+        raise ValueError("The Word document could not be opened.") from exc
+    if len(raw) > IMPORT_BYTE_LIMIT:
+        raise ValueError("The file exceeds the 2 MiB import limit.")
+    stream = io.BytesIO(raw)
+    if zipfile.is_zipfile(stream):
+        stream.seek(0)
+        try:
+            with zipfile.ZipFile(stream, "r") as archive:
+                total_uncompressed = sum(
+                    max(0, info.file_size) for info in archive.infolist()
+                )
+        except Exception as exc:
+            raise ValueError(
+                "The Word document could not be read. Save it as a standard "
+                ".docx file and try again."
+            ) from exc
+        if total_uncompressed > DOCX_MAX_UNCOMPRESSED_BYTES:
+            raise ValueError(
+                "The Word document is too large to import safely."
+            )
+    stream.seek(0)
+    try:
+        document = _docx.Document(stream)
+    except Exception as exc:
+        raise ValueError(
+            "The Word document could not be read. Save it as a standard "
+            ".docx file and try again."
+        ) from exc
+
+    chunks = []
+    seen_chars = 0
+    hard_stop = max(1, int(character_limit))
+
+    def _append(raw_text):
+        nonlocal seen_chars
+        raw = raw_text or ""
+        if "\x00" in raw:
+            raise ValueError("The file contains unsupported null characters.")
+        cleaned = raw.replace("\r\n", "\n").replace("\r", "\n").strip()
+        if not cleaned:
+            return
+        if chunks:
+            seen_chars += 1
+        chunks.append(cleaned)
+        seen_chars += len(cleaned)
+
+    for block in _iter_docx_blocks(document):
+        rows = getattr(block, "rows", None)
+        if rows is not None:
+            for row in rows:
+                seen_tc = set()
+                cells = []
+                row_chars = 0
+                for cell in row.cells:
+                    tc = getattr(cell, "_tc", None)
+                    if tc is not None:
+                        tc_id = id(tc)
+                        if tc_id in seen_tc:
+                            continue
+                        seen_tc.add(tc_id)
+                    raw_cell = cell.text or ""
+                    if "\x00" in raw_cell:
+                        raise ValueError(
+                            "The file contains unsupported null characters."
+                        )
+                    cleaned_cell = (
+                        raw_cell.replace("\r\n", "\n")
+                        .replace("\r", "\n")
+                        .strip()
+                    )
+                    if cleaned_cell:
+                        cells.append(cleaned_cell)
+                        row_chars += len(cleaned_cell) + 3
+                        if seen_chars + row_chars > hard_stop:
+                            break
+                if cells:
+                    _append(" | ".join(cells))
+                if seen_chars > hard_stop:
+                    break
+        else:
+            _append(getattr(block, "text", ""))
+        if seen_chars > hard_stop:
+            break
+
+    text = "\n".join(chunks)
+    if "\x00" in text:
+        raise ValueError("The file contains unsupported null characters.")
+    ok, message = validate_source_size(text, character_limit)
+    if not ok:
+        raise ValueError(message)
+    return text
 
 
 def read_import_text(path: str, character_limit: int) -> str:
-    """Read a small .txt/.md source file for the Open file import (v1.28).
+    """Read a bounded .txt, .md or (optional) .docx source file (v1.28, v1.97).
 
-    Deliberately narrower than notes_013's full proposal: no native
-    Explorer drag-and-drop (this app's Tcl/Tk build has a demonstrated,
-    unresolved interpreter-crash risk under real cross-process
-    WM_DROPFILES delivery — see the v1.18 record) and no .docx path
-    (kept out of scope; plain text/Markdown covers the common case with
-    no new dependency). Bounded to IMPORT_BYTE_LIMIT raw bytes. Accepts
-    UTF-8 (including a BOM) or BOM-marked UTF-16; any other encoding is
-    refused rather than guessed, so accented characters are never
-    silently replaced. Content is never truncated to fit *character_limit*
-    — an over-limit file is refused with the same message
-    validate_source_size already gives for over-limit typed input, so
-    there is one consistent size story either way.
+    No native Explorer drag-and-drop (this app's Tcl/Tk build has a
+    demonstrated, unresolved interpreter-crash risk under real cross-process
+    WM_DROPFILES delivery — see the v1.18 record). Bounded to IMPORT_BYTE_LIMIT
+    raw bytes. For .txt/.md, accepts UTF-8 (including a BOM) or BOM-marked
+    UTF-16; any other encoding is refused rather than guessed, so accented
+    characters are never silently replaced. For .docx, delegates to
+    read_docx_text() (feature-gated behind DOCX_AVAILABLE). Content is never
+    truncated to fit *character_limit* — an over-limit file is refused with the
+    same message validate_source_size already gives for over-limit typed input,
+    so there is one consistent size story either way.
     """
     extension = os.path.splitext(path)[1].casefold()
-    if extension not in {".txt", ".md"}:
-        raise ValueError("Choose a .txt or .md file.")
+    if extension not in _IMPORTABLE_EXTENSIONS:
+        raise ValueError("Choose a .txt, .md or .docx file.")
     if not os.path.isfile(path):
         raise ValueError("Choose a file rather than a folder.")
+    if extension == ".docx":
+        return read_docx_text(path, character_limit)
     with open(path, "rb") as source:
         raw = source.read(IMPORT_BYTE_LIMIT + 1)
     if len(raw) > IMPORT_BYTE_LIMIT:
@@ -5229,21 +5557,22 @@ def read_import_text(path: str, character_limit: int) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Crash-safe file intake (v1.32, notes_015 2.A). Three ways to hand
-# read_import_text() a path without touching Explorer drag-and-drop: a
-# command-line --import argument, an Explorer "Send to" shortcut, and a
-# pasted filesystem path. None of this subclasses a window procedure — the
-# v1.18 WM_DROPFILES crash is why native drop stays out of scope.
+# Crash-safe file intake (v1.32, notes_015 2.A; .docx added in v1.97). Three
+# ways to hand read_import_text() a path without touching Explorer
+# drag-and-drop: a command-line --import argument, an Explorer "Send to"
+# shortcut, and a pasted filesystem path. None of this subclasses a window
+# procedure — the v1.18 WM_DROPFILES crash is why native drop stays out of
+# scope.
 # ---------------------------------------------------------------------------
 
 SENDTO_SHORTCUT_NAME = "Plume.cmd"
-_IMPORTABLE_EXTENSIONS = {".txt", ".md"}
+_IMPORTABLE_EXTENSIONS = {".txt", ".md", ".docx"}
 
 
 def parse_import_path(argv):
     """Return (path, extra_ignored) for the first importable file in *argv*.
 
-    Recognises an explicit "--import PATH" pair and any bare .txt/.md
+    Recognises an explicit "--import PATH" pair and any bare .txt/.md/.docx
     argument (so an Explorer Send to shortcut can pass %1 with no flag).
     Only the first candidate found is used; *extra_ignored* is True when a
     further candidate existed, so the caller can show one advisory rather
@@ -5314,7 +5643,8 @@ def set_send_to_shortcut(enabled: bool) -> None:
 
 
 def looks_like_importable_path(text: str) -> str:
-    """Return *text* stripped/unquoted if it names one existing .txt/.md file.
+    """Return *text* stripped/unquoted if it names one existing importable file
+    (.txt, .md or .docx).
 
     Used by Paste to offer opening a copied path as a file rather than
     inserting the path string itself as source text. Returns "" for
@@ -14254,12 +14584,12 @@ if GUI_AVAILABLE:
             self.after(0, lambda p=path: self._begin_file_import(p))
 
         def _open_source_file(self):
-            """Import a .txt/.md file into the input box (v1.28)."""
+            """Import a .txt/.md (or optional .docx) file into the input box (v1.28, v1.97)."""
             if self._import_busy:
                 return
             path = filedialog.askopenfilename(
                 parent=self, title="Open source text",
-                filetypes=[("Text and Markdown", "*.txt *.md"), ("All files", "*.*")],
+                filetypes=open_source_filetypes(),
             )
             if path:
                 self._begin_file_import(path)
@@ -17555,7 +17885,8 @@ if GUI_AVAILABLE:
             self.favourite_btn.configure(text="★ Favourited", state="disabled")
 
         def _export_current_result(self):
-            """Write the working result to a Markdown study sheet (v1.21).
+            """Write the working result to a Markdown or optional Word (.docx)
+            study sheet (v1.21, v1.97).
 
             Distinct from Export favourites (v1.13, in the History window):
             this exports the result currently on screen, whether or not
@@ -17572,17 +17903,29 @@ if GUI_AVAILABLE:
             path = filedialog.asksaveasfilename(
                 title="Export translation",
                 defaultextension=".md",
-                filetypes=[("Markdown study sheet", "*.md")],
+                filetypes=export_result_filetypes(),
             )
             if not path:
                 return
             result_for_export = dict(self._current_result)
             result_for_export["main_translation"] = self._current_main
-            content = export_current_result_markdown(
-                self._result_source_text, result_for_export, self._result_situation
-            )
             try:
-                write_text_atomic(path, content)
+                if os.path.splitext(path)[1].casefold() == ".docx":
+                    export_result_to_docx(
+                        path,
+                        self._result_source_text,
+                        result_for_export,
+                        situation=self._result_situation,
+                        pre_correction=getattr(self, "_pre_correction_text", ""),
+                    )
+                else:
+                    content = export_current_result_markdown(
+                        self._result_source_text, result_for_export, self._result_situation
+                    )
+                    write_text_atomic(path, content)
+            except ValueError as exc:
+                self.advisory.configure(text=str(exc))
+                self.advisory.grid()
             except OSError:
                 self.advisory.configure(text="Could not write the export file.")
                 self.advisory.grid()

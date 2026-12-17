@@ -1695,7 +1695,7 @@ class TestLooksLikeImportablePath(unittest.TestCase):
 
     def test_rejects_wrong_extension(self):
         with tempfile.TemporaryDirectory() as tmp:
-            path = os.path.join(tmp, "a.docx")
+            path = os.path.join(tmp, "a.pdf")
             open(path, "w").close()
             self.assertEqual(plume.looks_like_importable_path(path), "")
 
@@ -3365,7 +3365,7 @@ class TestFileImport(unittest.TestCase):
 
     def test_rejects_unsupported_extension(self):
         with tempfile.TemporaryDirectory() as tmp:
-            path = self._write(tmp, "a.docx", b"whatever")
+            path = self._write(tmp, "a.pdf", b"whatever")
             with self.assertRaises(ValueError):
                 plume.read_import_text(path, 2000)
 
@@ -6763,7 +6763,7 @@ class TestPitchPreservingSpeechWiring(_SourceGuards, unittest.TestCase):
         self.assertIn('preserve_pitch=bool(self.config_data.get("preserve_speech_pitch"))', body)
 
     def test_app_version(self):
-        self.assertEqual(plume.APP_VERSION, "1.96")
+        self.assertEqual(plume.APP_VERSION, "1.97")
 
 
 class _TempFiles:
