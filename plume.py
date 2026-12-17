@@ -128,7 +128,7 @@ except Exception:  # pragma: no cover
 # ===========================================================================
 
 APP_NAME = "Plume"
-APP_VERSION = "1.97"
+APP_VERSION = "1.98"
 APP_TITLE = "Plume \u2014 French \u2194 English conversation helper"
 # Ensure this release metadata aligns with COPYRIGHT and LICENSE.
 APP_COPYRIGHT = (
@@ -2485,6 +2485,10 @@ HTTP_MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 # this much of it, and try twice before giving up on a transient failure.
 HTTP_MAX_TAGS_BYTES = 512 * 1024
 OLLAMA_LIST_ATTEMPTS = 2
+# v1.98 (notes_036 Proposal 6.3): per-line cap for opt-in SSE/NDJSON streams
+# and minimum UI interval between live main_translation previews (~12 Hz).
+HTTP_MAX_STREAM_LINE_BYTES = 128 * 1024
+STREAM_PREVIEW_MIN_INTERVAL_S = 0.08
 # Per-backend outage cooldown for Watch: after this many failed requests in a
 # row (each already retried), Watch pauses for 30 s, doubling to 120 s while
 # the backend keeps failing, and resumes by itself. A manual Translate or
@@ -2901,6 +2905,8 @@ DEFAULT_CONFIG = {
     # channels are both white text, so the colour key is unchanged.
     "capture_chat_channels": list(DEFAULT_CHAT_CHANNELS),
     "capture_watch_debug_log": False,
+    # Opt-in response streaming & mid-generation cancel (v1.98, notes_036 6.3).
+    "stream_responses": False,
 }
 
 
@@ -3272,6 +3278,8 @@ def load_config():
         config.get("thread_memory"), DEFAULT_CONFIG["thread_memory"])
     config["thread_memory_idle_minutes"] = coerce_thread_idle_minutes(
         config.get("thread_memory_idle_minutes"))
+    config["stream_responses"] = _coerce_bool(
+        config.get("stream_responses"), DEFAULT_CONFIG["stream_responses"])
     for key in _CONSENT_KEYS:
         config[key] = config.get(key) is True
 
@@ -8148,6 +8156,362 @@ def _friendly_http_message(code, service_name="backend") -> str:
     return "The request failed (HTTP {}). Please try again.".format(code)
 
 
+def _http_post_stream(*args, circuit_key=None, **kwargs):
+    """_http_post_stream_core, feeding BACKEND_CIRCUIT when *circuit_key* is
+    given (v1.98, matching _http_post_json's v1.96 circuit behaviour)."""
+    try:
+        result = _http_post_stream_core(*args, **kwargs)
+    except BackendError as exc:
+        if circuit_key and getattr(exc, "transient", False):
+            BACKEND_CIRCUIT.record_transient_failure(circuit_key)
+        raise
+    if circuit_key:
+        BACKEND_CIRCUIT.record_success(circuit_key)
+    return result
+
+
+def _http_post_stream_core(
+    url,
+    payload,
+    headers,
+    timeout,
+    *,
+    iter_chunks,
+    service_name="backend",
+    max_attempts=HTTP_MAX_ATTEMPTS,
+    retryable_codes=None,
+    max_retry_wait=30.0,
+    cancel_event=None,
+    on_retry=None,
+    on_retry_detail=None,
+    on_text_chunk=None,
+    fail_fast_connection_refused=False,
+) -> str:
+    """POST *payload* and stream response lines through *iter_chunks* (v1.98).
+
+    Retries transient HTTP/network failures strictly BEFORE the first text
+    chunk is emitted; once streaming starts, a dropped connection fails
+    cleanly rather than splicing partial responses. Checks *cancel_event* on
+    every incoming line so cancellation closes the response immediately, and
+    bounds both per-line (HTTP_MAX_STREAM_LINE_BYTES) and total bytes
+    (HTTP_MAX_RESPONSE_BYTES).
+    """
+    codes = HTTP_RETRYABLE_CODES if retryable_codes is None else retryable_codes
+    data = json.dumps(payload).encode("utf-8")
+    attempts = max(1, int(max_attempts or 1))
+    last_network_message = None
+
+    def cancelled() -> bool:
+        return cancel_event is not None and cancel_event.is_set()
+
+    wait_or_give_up = _make_retry_waiter(
+        service_name, attempts, max_retry_wait, cancel_event,
+        on_retry, on_retry_detail,
+    )
+
+    for attempt in range(attempts):
+        if cancelled():
+            raise BackendError("The request was cancelled.")
+        request = urllib.request.Request(
+            url, data=data, headers=headers, method="POST"
+        )
+        emitted_any = False
+        collected = []
+        total_bytes = 0
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                def _bounded_lines():
+                    nonlocal total_bytes
+                    while True:
+                        if cancelled():
+                            raise BackendError("The request was cancelled.")
+                        raw_line = response.readline(HTTP_MAX_STREAM_LINE_BYTES + 1)
+                        if not raw_line:
+                            break
+                        if len(raw_line) > HTTP_MAX_STREAM_LINE_BYTES:
+                            raise BackendError(
+                                "The backend stream line exceeds the size limit."
+                            )
+                        total_bytes += len(raw_line)
+                        if total_bytes > HTTP_MAX_RESPONSE_BYTES:
+                            raise BackendError(
+                                "The backend response exceeds the size limit."
+                            )
+                        yield raw_line
+
+                for piece in iter_chunks(_bounded_lines()):
+                    if cancelled():
+                        raise BackendError("The request was cancelled.")
+                    if piece:
+                        emitted_any = True
+                        collected.append(piece)
+                        if callable(on_text_chunk):
+                            with contextlib.suppress(Exception):
+                                on_text_chunk(piece)
+            if cancelled():
+                raise BackendError("The request was cancelled.")
+            return "".join(collected).strip()
+        except BackendError:
+            raise
+        except urllib.error.HTTPError as exc:
+            retry_after = retry_after_ms = None
+            try:
+                retry_after = exc.headers.get("Retry-After")
+                retry_after_ms = exc.headers.get("retry-after-ms")
+            except Exception:
+                retry_after = retry_after_ms = None
+            may_retry = (
+                not emitted_any
+                and _http_retry_allowed(exc.code, exc.headers, codes)
+            )
+            with contextlib.suppress(Exception):
+                exc.close()
+            if may_retry and attempt < attempts - 1:
+                wait_or_give_up(
+                    attempt,
+                    retry_after,
+                    retry_reason_for_code(exc.code),
+                    retry_after_ms,
+                )
+                continue
+            failure = BackendError(_friendly_http_message(exc.code, service_name))
+            if exc.code in codes or exc.code in (408, 429) or exc.code >= 500:
+                _transient(failure)
+            raise failure
+        except ssl.SSLError:
+            raise BackendError(
+                "The secure connection could not be verified."
+            ) from None
+        except urllib.error.URLError as exc:
+            if isinstance(exc.reason, ssl.SSLError):
+                raise BackendError(
+                    "The secure connection could not be verified."
+                ) from None
+            last_network_message = (
+                "Could not reach the translation backend. Please check your "
+                "connection and try again."
+            )
+            if fail_fast_connection_refused and isinstance(
+                exc.reason, ConnectionRefusedError
+            ):
+                raise BackendError(last_network_message)
+            if not emitted_any and attempt < attempts - 1:
+                wait_or_give_up(attempt, None, "network")
+                continue
+            raise _transient(BackendError(last_network_message))
+        except _TRANSIENT_RESPONSE_ERRORS:
+            last_network_message = (
+                "The translation backend did not respond in time. Please try again."
+            )
+            if not emitted_any and attempt < attempts - 1:
+                wait_or_give_up(attempt, None, "timeout")
+                continue
+            raise _transient(BackendError(last_network_message))
+
+    raise _transient(
+        BackendError(
+            last_network_message
+            or "The translation backend did not respond in time. Please try again."
+        )
+    )
+
+
+def iter_anthropic_sse(byte_lines):
+    """Yield text deltas from Anthropic Messages SSE byte lines (v1.98)."""
+    event_name = ""
+    for raw in byte_lines:
+        try:
+            line = raw.decode("utf-8").rstrip("\r\n")
+        except UnicodeError as exc:
+            raise BackendError("The Claude stream could not be read.") from exc
+        if not line:
+            event_name = ""
+            continue
+        if line.startswith(":"):
+            continue
+        if line.startswith("event:"):
+            event_name = line[6:].strip()
+            continue
+        if not line.startswith("data:"):
+            continue
+        payload_text = line[5:].strip()
+        if not payload_text or payload_text == "[DONE]":
+            continue
+        try:
+            event = strict_json_loads(payload_text)
+        except (ValueError, RecursionError) as exc:
+            raise BackendError("The Claude stream could not be read.") from exc
+        if not isinstance(event, dict):
+            continue
+        kind = event.get("type") or event_name
+        if kind == "content_block_delta":
+            delta = event.get("delta")
+            if isinstance(delta, dict) and delta.get("type") == "text_delta":
+                text = delta.get("text")
+                if text:
+                    yield text
+        elif kind == "message_delta":
+            delta = event.get("delta")
+            if isinstance(delta, dict) and delta.get("stop_reason") == "max_tokens":
+                raise BackendError(
+                    "The translation was cut short by the model's length "
+                    "limit. Please shorten the message and try again."
+                )
+        elif kind == "error":
+            err_body = event.get("error")
+            err_type = err_body.get("type") if isinstance(err_body, dict) else ""
+            failure = BackendError(
+                "The translation service reported a temporary error. "
+                "Please retry."
+            )
+            if err_type in ("overloaded_error", "rate_limit_error", "api_error"):
+                _transient(failure)
+            raise failure
+
+
+def iter_ollama_ndjson(byte_lines):
+    """Yield text chunks from Ollama /api/chat NDJSON byte lines (v1.98)."""
+    for raw in byte_lines:
+        try:
+            line = raw.decode("utf-8").strip()
+        except UnicodeError as exc:
+            raise BackendError("Ollama stream could not be read.") from exc
+        if not line:
+            continue
+        try:
+            chunk = strict_json_loads(line)
+        except (ValueError, RecursionError) as exc:
+            raise BackendError("Ollama stream could not be read.") from exc
+        if not isinstance(chunk, dict):
+            continue
+        if chunk.get("error"):
+            raise BackendError(
+                "Ollama reported an error. Please check the model name in "
+                "Settings."
+            )
+        msg = chunk.get("message")
+        if isinstance(msg, dict):
+            piece = msg.get("content") or ""
+            if piece:
+                yield piece
+        if chunk.get("done") is True:
+            break
+
+
+class IncrementalMainTranslationExtractor:
+    """Incrementally extract 'main_translation' from a streaming JSON buffer
+    for live UI preview (v1.98, notes_036 Proposal 6.3).
+
+    Scans chunks in linear time, decodes JSON escapes (including UTF-16
+    surrogate pairs so Tk never receives an orphan surrogate), holds back any
+    incomplete placeholder token (e.g. '⟦PH0') until its closing '⟧' arrives,
+    and restores mapped tokens for display. Never replaces final strict
+    validation in parse_translation_result().
+    """
+
+    _KEY_RE = re.compile(r'"main_translation"\s*:\s*"')
+    _SIMPLE_ESCAPES = {
+        '"': '"',
+        "\\": "\\",
+        "/": "/",
+        "b": "\b",
+        "f": "\f",
+        "n": "\n",
+        "r": "\r",
+        "t": "\t",
+    }
+
+    def __init__(self, mapping=None):
+        self._mapping = dict(mapping or {})
+        self.reset()
+
+    def reset(self) -> None:
+        self._preamble = []
+        self._started = False
+        self._finished = False
+        self._escape = False
+        self._unicode_buf = None
+        self._high_surrogate = None
+        self._chars = []
+
+    def _consume(self, text: str) -> None:
+        for ch in text:
+            if self._unicode_buf is not None:
+                self._unicode_buf.append(ch)
+                if len(self._unicode_buf) == 4:
+                    code = "".join(self._unicode_buf)
+                    self._unicode_buf = None
+                    try:
+                        value = int(code, 16)
+                    except ValueError:
+                        self._high_surrogate = None
+                        continue
+                    if 0xD800 <= value <= 0xDBFF:
+                        self._high_surrogate = value
+                    elif 0xDC00 <= value <= 0xDFFF:
+                        if self._high_surrogate is not None:
+                            combined = (
+                                0x10000
+                                + ((self._high_surrogate - 0xD800) << 10)
+                                + (value - 0xDC00)
+                            )
+                            self._high_surrogate = None
+                            self._chars.append(chr(combined))
+                    else:
+                        self._high_surrogate = None
+                        self._chars.append(chr(value))
+                continue
+
+            if self._escape:
+                self._escape = False
+                if ch == "u":
+                    self._unicode_buf = []
+                else:
+                    self._high_surrogate = None
+                    self._chars.append(self._SIMPLE_ESCAPES.get(ch, ch))
+                continue
+
+            if ch == "\\":
+                self._escape = True
+                continue
+
+            self._high_surrogate = None
+            if ch == '"':
+                self._finished = True
+                break
+            self._chars.append(ch)
+
+    def feed(self, chunk: str) -> str:
+        """Append *chunk* and return the latest safe preview string (or '')."""
+        if not chunk or self._finished:
+            return self.preview()
+        if not self._started:
+            self._preamble.append(chunk)
+            joined = "".join(self._preamble)
+            match = self._KEY_RE.search(joined)
+            if not match:
+                if len(joined) > 64:
+                    self._preamble = [joined[-64:]]
+                return ""
+            self._started = True
+            tail = joined[match.end() :]
+            self._preamble = []
+            self._consume(tail)
+            return self.preview()
+        self._consume(chunk)
+        return self.preview()
+
+    def preview(self) -> str:
+        text = "".join(self._chars)
+        if not text:
+            return ""
+        # Trim any incomplete placeholder token at the streaming tail.
+        open_idx = text.rfind("\u27e6")
+        if open_idx != -1 and "\u27e7" not in text[open_idx:]:
+            text = text[:open_idx]
+        return restore_tokens(text, self._mapping) if self._mapping else text
+
+
 def call_anthropic(config_snapshot, system_prompt, user_text):
     """Send a translation request to the Claude Messages endpoint."""
     api_key = (config_snapshot.get("anthropic_api_key") or "").strip()
@@ -8164,13 +8528,36 @@ def call_anthropic(config_snapshot, system_prompt, user_text):
         "x-api-key": api_key,
         "anthropic-version": ANTHROPIC_VERSION,
     }
+    on_text_chunk = config_snapshot.get("_on_text_chunk")
+    use_stream = (
+        config_snapshot.get("stream_responses") is True
+        and callable(on_text_chunk)
+    )
     payload = {
         "model": model,
         "max_tokens": ANTHROPIC_MAX_TOKENS,
         "system": system_prompt,
         "messages": [{"role": "user", "content": user_text}],
-        "stream": False,
+        "stream": use_stream,
     }
+    if use_stream:
+        text = _http_post_stream(
+            ANTHROPIC_URL,
+            payload,
+            headers,
+            ANTHROPIC_TIMEOUT,
+            iter_chunks=iter_anthropic_sse,
+            service_name="Claude API",
+            retryable_codes=HTTP_RETRYABLE_CODES | {529},
+            cancel_event=config_snapshot.get("_cancel_event"),
+            on_retry=config_snapshot.get("_on_retry"),
+            on_retry_detail=config_snapshot.get("_on_retry_detail"),
+            on_text_chunk=on_text_chunk,
+            circuit_key="anthropic",
+        )
+        if not text:
+            raise BackendError("The Claude API returned an empty message.")
+        return text
     data = _http_post_json(
         ANTHROPIC_URL, payload, headers, ANTHROPIC_TIMEOUT,
         service_name="Claude API",
@@ -8209,9 +8596,14 @@ def call_ollama(config_snapshot, system_prompt, user_text):
     model = config_snapshot.get("ollama_model") or DEFAULT_OLLAMA_MODEL
     url = OLLAMA_BASE_URL + OLLAMA_CHAT_PATH
     headers = {"content-type": "application/json"}
+    on_text_chunk = config_snapshot.get("_on_text_chunk")
+    use_stream = (
+        config_snapshot.get("stream_responses") is True
+        and callable(on_text_chunk)
+    )
     payload = {
         "model": model,
-        "stream": False,
+        "stream": use_stream,
         "format": "json",
         "messages": [
             {"role": "system", "content": system_prompt},
@@ -8219,6 +8611,24 @@ def call_ollama(config_snapshot, system_prompt, user_text):
         ],
     }
     try:
+        if use_stream:
+            text = _http_post_stream(
+                url,
+                payload,
+                headers,
+                OLLAMA_TIMEOUT,
+                iter_chunks=iter_ollama_ndjson,
+                service_name="Ollama",
+                cancel_event=config_snapshot.get("_cancel_event"),
+                on_retry=config_snapshot.get("_on_retry"),
+                on_retry_detail=config_snapshot.get("_on_retry_detail"),
+                on_text_chunk=on_text_chunk,
+                fail_fast_connection_refused=True,
+                circuit_key="ollama",
+            )
+            if not text:
+                raise BackendError("Ollama returned an empty message.")
+            return text
         data = _http_post_json(
             url, payload, headers, OLLAMA_TIMEOUT, service_name="Ollama",
             cancel_event=config_snapshot.get("_cancel_event"),
@@ -8329,6 +8739,10 @@ def run_backend(config_snapshot, system_prompt, user_text):
             or "cancelled" in str(exc).casefold()
         ):
             raise
+        on_reset = config_snapshot.get("_on_stream_reset")
+        if callable(on_reset):
+            with contextlib.suppress(Exception):
+                on_reset()
         text = call_ollama(config_snapshot, system_prompt, user_text)
         config_snapshot["_used_fallback"] = True
         return text
@@ -8375,7 +8789,32 @@ def translate(config_snapshot, text, situation=""):
         situation=_safe_short_string(situation), tones=tones, previous=previous,
     )
 
-    raw = run_backend(config_snapshot, system_prompt, user_envelope)
+    backend_snapshot = config_snapshot
+    on_main_preview = config_snapshot.get("_on_main_preview")
+    if (
+        config_snapshot.get("stream_responses") is True
+        and callable(on_main_preview)
+    ):
+        extractor = IncrementalMainTranslationExtractor(mapping)
+        last_preview = [""]
+
+        def _on_chunk(piece):
+            preview = extractor.feed(piece)
+            if preview and preview != last_preview[0]:
+                last_preview[0] = preview
+                on_main_preview(preview)
+
+        def _on_reset():
+            extractor.reset()
+            last_preview[0] = ""
+
+        backend_snapshot = dict(config_snapshot)
+        backend_snapshot["_on_text_chunk"] = _on_chunk
+        backend_snapshot["_on_stream_reset"] = _on_reset
+
+    raw = run_backend(backend_snapshot, system_prompt, user_envelope)
+    if backend_snapshot is not config_snapshot and backend_snapshot.get("_used_fallback"):
+        config_snapshot["_used_fallback"] = True
     result = parse_translation_result(raw, forced_direction=direction)
     result = restore_result_tokens(result, mapping, masked)
     if config_snapshot.get("_used_fallback"):
@@ -9365,6 +9804,17 @@ if GUI_AVAILABLE:
             ).grid(row=row, column=0, sticky="w", **pad)
             row += 1
 
+            # Opt-in response streaming & fast mid-generation cancel (v1.98).
+            self.stream_responses_var = ctk.BooleanVar(
+                value=bool(self._config.get("stream_responses", False))
+            )
+            ctk.CTkCheckBox(
+                body,
+                text="Stream main translation as it arrives (opt-in)",
+                variable=self.stream_responses_var,
+            ).grid(row=row, column=0, sticky="w", **pad)
+            row += 1
+
             # ElevenLabs (Speak / text-to-speech). Optional: Speak stays
             # disabled with no key, exactly like the other opt-in features.
             ctk.CTkLabel(body, text="ElevenLabs API key").grid(row=row, column=0, sticky="w", padx=16)
@@ -10007,6 +10457,7 @@ if GUI_AVAILABLE:
             self._config["always_on_top"] = bool(self.always_on_top_var.get())
             self._config["french_typography"] = bool(self.french_typography_var.get())
             self._config["fallback_to_ollama"] = bool(self.fallback_to_ollama_var.get())
+            self._config["stream_responses"] = bool(self.stream_responses_var.get())
             self._config["keep_as_is_terms"] = normalise_keep_as_is_terms(
                 self.keep_as_is_box.get("1.0", "end")
             )
@@ -12507,6 +12958,7 @@ if GUI_AVAILABLE:
             self._phrasebook_dialog = None
             self._glossary_dialog = None
             self._http_cancel = threading.Event()
+            self._stream_preview_rid = None  # v1.98: active streaming preview request id
             self._speech_cancel = threading.Event()
             self._restore_hotkey = RestoreHotkey()
             self._quick_hotkey = QuickTranslateHotkey()  # v1.60, notes_026 2.D
@@ -14671,6 +15123,7 @@ if GUI_AVAILABLE:
             """
             self._http_cancel.set()
             self._http_cancel = threading.Event()
+            self._stream_preview_rid = None  # v1.98: active streaming preview request id
             return self._http_cancel
 
         def _new_speech_cancel(self):
@@ -16659,6 +17112,7 @@ if GUI_AVAILABLE:
             self._on_close_destroy()
 
         def _clear_results(self):
+            self._stream_preview_rid = None
             self._set_primary_text("Your main translation will appear here.")
             self.result_metrics_label.configure(text="")
             self.copy_main_btn.configure(state="disabled")
@@ -17552,6 +18006,34 @@ if GUI_AVAILABLE:
                 )
             )
             snapshot["_cancel_event"] = self._new_http_cancel()
+            if snapshot.get("stream_responses") is True:
+                last_preview_ts = [0.0]
+
+                def _on_main_preview(preview_text, _rid=rid):
+                    now = time.monotonic()
+                    if now - last_preview_ts[0] < STREAM_PREVIEW_MIN_INTERVAL_S:
+                        return
+                    last_preview_ts[0] = now
+
+                    def _apply_safe():
+                        try:
+                            self._apply_stream_preview(
+                                _rid,
+                                text,
+                                situation,
+                                snapshot["default_direction"],
+                                edit_revision,
+                                preview_text,
+                            )
+                        except tk.TclError:  # pragma: no cover - window closed
+                            pass
+
+                    try:
+                        self.after(0, _apply_safe)
+                    except (RuntimeError, tk.TclError):  # pragma: no cover - closing
+                        pass
+
+                snapshot["_on_main_preview"] = _on_main_preview
 
             self.translate_btn.configure(state="disabled", text="Translating\u2026")
             self.correct_btn.configure(state="disabled")
@@ -17588,6 +18070,36 @@ if GUI_AVAILABLE:
 
             threading.Thread(target=worker, daemon=True).start()
 
+        def _apply_stream_preview(
+            self, rid, snap_text, situation, direction, revision, preview_text
+        ):
+            """Show a live streaming preview in primary_text under the same
+            stale-request and work-changed guards as _deliver (v1.98).
+
+            Does not unlock copy/export controls, touch _current_main or save
+            to history: full strict JSON validation still runs in _deliver().
+            """
+            try:
+                if not self.winfo_exists():
+                    return
+            except tk.TclError:
+                return
+            if result_is_stale(rid, self._request_id):
+                return
+            if self._work_changed(snap_text, situation, direction, revision):
+                return
+            self._stream_preview_rid = rid
+            self._set_primary_text(preview_text)
+
+        def _restore_stream_preview_if_needed(self, rid):
+            """Restore the prior main translation (or placeholder) if a
+            streaming run previewed partial text and then failed or was dropped."""
+            if getattr(self, "_stream_preview_rid", None) == rid:
+                self._stream_preview_rid = None
+                self._set_primary_text(
+                    self._current_main or "Your main translation will appear here."
+                )
+
         def _deliver(self, rid, snap_text, situation, payload,
                      correction_notes=None, direction=None, revision=None,
                      pre_correction=""):
@@ -17610,12 +18122,14 @@ if GUI_AVAILABLE:
             # direction, or an edit and its undo) is dropped, success or
             # failure, before anything is rendered, saved or shown.
             if self._work_changed(snap_text, situation, direction, revision):
+                self._restore_stream_preview_if_needed(rid)
                 self._clear_quick_followup()
                 self._refresh_status(state="ready")
                 return
 
             kind, data = payload
             if kind == "error":
+                self._restore_stream_preview_if_needed(rid)
                 self.advisory.configure(text=data)
                 self.advisory.grid()
                 self._refresh_status(state="ready")
@@ -17624,6 +18138,8 @@ if GUI_AVAILABLE:
                     self._show_window()
                 self._clear_quick_followup()
                 return
+
+            self._stream_preview_rid = None
 
             # v1.73: a delivered result ends Reply's quote. Quick translate's
             # armed reply, further down, puts it back for the message it read.

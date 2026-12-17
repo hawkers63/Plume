@@ -12,6 +12,13 @@ This file was started on 22 November 2026 from the git commit subjects on
 
 ## [Unreleased]
 
+## [1.98] - 2026-12-17
+
+- **Opt-in response streaming (Claude & Ollama):** new Settings switch **Stream main translation as it arrives (opt-in)** (`stream_responses`, default `false`). When enabled, main translations stream over pure-stdlib SSE (`iter_anthropic_sse`) for Claude and NDJSON (`iter_ollama_ndjson`) for Ollama via `_http_post_stream()`, leaving non-streaming behaviour completely unchanged when off.
+- **Contract-preserving live preview:** `IncrementalMainTranslationExtractor` decodes `"main_translation"` incrementally in linear time (handling JSON escapes and UTF-16 surrogate pairs safely), holds back incomplete placeholder tokens (`⟦PH0…`) until complete, restores mapped placeholders, and previews live in the primary translation box (~12 Hz max) under the existing stale-request and work-changed guards. Copy/export controls remain locked and History untouched until full strict JSON validation (`parse_translation_result`) completes in `_deliver()`; if a stream fails or is superseded after showing partial text, the previous translation (or placeholder) is restored cleanly.
+- **Pre-first-byte retry & fast mid-generation cancel:** transient HTTP/network failures retry only before the first text chunk is emitted (honouring `Retry-After` and `retry-after-ms`, and feeding `BACKEND_CIRCUIT`); once text has started arriving, a dropped stream fails cleanly rather than splicing two replies. Clicking **Clear** (or starting/reopening another item) checks `cancel_event` on every incoming line and closes the stream immediately without tripping the circuit breaker. Streams enforce per-line (`HTTP_MAX_STREAM_LINE_BYTES`, 128 KiB) and total (`HTTP_MAX_RESPONSE_BYTES`, 2 MiB) bounds; Ollama fallback resets the extractor before streaming.
+- New config key: `stream_responses` (`false`). `APP_VERSION` 1.98. Tests: `tests/test_v198_streaming.py`.
+
 ## [1.97] - 2026-12-17
 
 - **Optional Word (`.docx`) dependency:** `python-docx` is imported defensively behind `DOCX_AVAILABLE`. Plume runs unchanged without it, showing clear install instructions (`pip install python-docx`) if a `.docx` file is imported or exported, and keeping the Open and Export file dialogs unchanged. On Hawkeye, `python-docx` is installed and bundled in `plume.spec` (alongside its template XML files and the existing strict `pystray`/Pillow guard).

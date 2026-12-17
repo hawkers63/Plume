@@ -10,6 +10,20 @@ and Codex CLI. Update it at the end of every session.
 
 ---
 
+## 2026-12-17 (Europe/London) — Antigravity, v1.98
+
+- **Brief:** Tagged and published `v1.97` on GitHub after CI passed (`Plume v1.97` with `Plume.exe` attached), then built `v1.98` Opt-in response streaming and mid-generation cancel (`notes_036` Proposal 6.3). Commit locally on `main`; no push, tag or release until Mark approves.
+- **Done:** (1) Config & Settings: new `stream_responses` key (`False` by default in `DEFAULT_CONFIG`, coerced via `_coerce_bool` in `load_config()`, added to `plume_config.example.json`); new Settings checkbox **"Stream main translation as it arrives (opt-in)"** (`stream_responses_var`). (2) Pure-stdlib streaming transport: `HTTP_MAX_STREAM_LINE_BYTES` (128 KiB), `STREAM_PREVIEW_MIN_INTERVAL_S` (0.08 s), `_http_post_stream` / `_http_post_stream_core` (pre-first-byte retry invariant honouring `Retry-After` and `retry-after-ms`, mid-stream disconnect fails cleanly without splicing, per-line `cancel_event` check closing the HTTP response immediately, line and total response byte caps, full `BACKEND_CIRCUIT` parity), `iter_anthropic_sse` (Claude SSE `content_block_delta` / `max_tokens` / `error`), and `iter_ollama_ndjson` (Ollama `/api/chat` NDJSON `message.content` / `error` / `done`). (3) Contract-preserving preview: `IncrementalMainTranslationExtractor` extracts `"main_translation"` in linear time, decodes JSON escapes including UTF-16 surrogate pairs (dropping orphan surrogates safely for Tk), holds back incomplete placeholder tokens (`⟦PH…`) until closed, restores mapped tokens, and provides `reset()` for Ollama fallback. (4) Wiring: `call_anthropic` and `call_ollama` stream only when `stream_responses` is `True` and `_on_text_chunk` is provided (leaving default non-streaming and background calls unchanged); `translate()` attaches the extractor when `_on_main_preview` is given and still enforces full `parse_translation_result` + `restore_result_tokens`; `PlumeApp._translate` attaches a ~12 Hz throttled preview callback; `_apply_stream_preview` writes only to `primary_text` under `winfo_exists`, `result_is_stale`, and `_work_changed` guards without unlocking buttons or mutating `_current_main`; `_deliver` restores the previous translation/placeholder on failure or superseded work. `APP_VERSION` bumped to `"1.98"`.
+- **Tests:** 1,787 to 1,815, all OK (`tests/test_v198_streaming.py`, 28 new tests; older version assertions updated to `"1.98"`).
+- **Checked live (Tk mainloop, scratch config, stubbed SSE stream):** verified live incremental preview in `primary_text`, clean final contract delivery, `_stream_preview_rid` cleanup, and Settings dialog loading `stream_responses_var`. Real `C:\Plume\plume_config.json` mtime verified unchanged (`2026-12-16 23:26:48`).
+- **Not checked:** live streaming against Anthropic/Ollama servers over a real network, visual layout of Settings with the extra checkbox at 480 px width, or a rebuilt v1.98 exe (`C:\Plume\dist\Plume.exe` stays on v1.97).
+- **Known limitations:** streaming is opt-in (`False` by default) and applies to main translations only (Correct English, Quick compose, Quick replies, Watch and OCR clean-up stay on non-streaming `_http_post_json`). If a model outputs `"variations"` before `"main_translation"` in JSON key order, the live preview starts later (final delivery is unaffected).
+- **Questions for Mark:** would you like to push `v1.98`, rebuild `dist\Plume.exe` for `v1.98`, and tag/release it once CI is green?
+- **Files:** `plume.py`, `plume_config.example.json`, `tests/test_v198_streaming.py` (new), version assertions in `tests/test_translator_logic.py` and `tests/test_v191`–`v197`, `CHANGELOG.md`, `ROADMAP.md`, `docs/SESSION_HANDOFF.md`. Local only (not staged): `docs/SESSION_HANDOFF_ARCHIVE.md` (`v1.93` entry moved there).
+- **Branch:** `main`, one local commit, not pushed.
+
+---
+
 ## 2026-12-17 (Europe/London) — Antigravity, v1.97
 
 - **Brief:** v1.97 Optional Word (`.docx`) import and export (pasted release plan, notes_036 Proposal 2A and Proposal 5 `.docx` export; Explorer drag-and-drop dropped; streaming, `+ @Name` and Watch garble-gate tuning out of scope). Mark confirmed: (1) yes to `.docx` support, (2) install `python-docx` on Hawkeye and bundle it in `plume.spec`. Commit locally on `main`; no push, tag or release until Mark approves.
@@ -20,7 +34,7 @@ and Codex CLI. Update it at the end of every session.
 - **Known limitations:** `read_docx_text` reads main body paragraphs and top-level tables (not headers, footers, footnotes, comments, or floating text boxes), and joins non-empty cells in a table row with `" | "`.
 - **Questions for Mark:** confirm approval to tag `v1.97` (at `c7ab069` or current `HEAD`) and publish the GitHub release, and confirm the scope for `v1.98`.
 - **Files:** `plume.py`, `plume.spec`, `requirements.txt`, `tests/test_v197_docx_import_export.py` (new), `tests/test_translator_logic.py`, version assertions in `tests/test_v191`–`v196`, `CHANGELOG.md`, `README.md`, `ROADMAP.md`, `docs/SESSION_HANDOFF.md`. Local only (not staged): `docs/SESSION_HANDOFF_ARCHIVE.md` (`v1.92` entry moved there).
-- **Branch:** `main`, pushed to `origin/main` (feature commit `c7ab069` + docs sync); tag `v1.97` and GitHub release awaiting Mark's approval.
+- **Branch:** `main`, v1.97 pushed, tagged and released on GitHub with `Plume.exe` (17 Dec 2026).
 
 ---
 
@@ -65,17 +79,5 @@ and Codex CLI. Update it at the end of every session.
 - **Questions for Mark:** are the five built-ins right? Is the remember row the right place? Does he want starter text at all (it can be removed without touching anything else)?
 - **Files:** plume.py, plume_config.example.json, tests/test_v194_writing_presets.py (new), tests/test_v184_capture_replies.py, version assertions in older tests, CHANGELOG.md, ROADMAP.md, docs/SESSION_HANDOFF.md.
 - **Branch:** `main`, v1.94 pushed, tagged and released on GitHub (17 Dec 2026).
-
----
-
-## 2026-12-16 (Europe/London) — Claude Code (claude-sonnet-5-5), v1.93
-
-- **Brief:** v1.93 Three-tone blending and tone lint (pasted release plan, notes_036 Proposal 4). Commit locally on `main`; no push until Mark approves.
-- **Done:** `TONE_CONFLICTS` 4 to 7 pairs; `TONE_SOFT_TENSIONS` (Direct+Courteous, Warm+Precise; advisory only); `TONE_BOUNDARIES` (one guardrail line per tone); `resolve_tones_with_report` returning `ToneResolution(tones, conflicts, duplicates, tensions, truncated)` with `validate_tones` now delegating (same results); `compatible_tones_for`, `verify_tone_conflict_table`, `tone_resolution_advisory`; `build_tone_instruction` now "Primary tone; secondary nuance; subtle accent", tension notes, boundaries, blend-across-alternatives line; `tone_fidelity_notes` (added reassurance/laughter/exclamations under Warm/Playful/Reassuring; lost negation under Terse) via `fidelity_notes(tones=)`, called from `_deliver` with `_current_tones()`; two new fixed notes in `TRUSTED_LOCAL_ADVISORIES`; `_on_tone_change` shows "X replaced Y (conflicting tones)." or "A + B: kept both (A leads).". `_lint_haystack` now skips non-dict variations. "Later choice wins" kept as today (the slot you just changed wins; slot order sets prompt weight).
-- **Tests:** 1459 to 1518, all OK (`tests/test_v193_tone_blending.py`, 59). One v1.84 assertion updated for the new prompt wording.
-- **Not checked:** live Claude output under the new prompt (translation wording will differ), the lint's false-positive rate on real text (it is heuristic: "no"/"ne"/"pas" count as negation, "lol"/"mdr" as laughter), a screenshot of the advisory label.
-- **Questions for Mark:** are Terse+Reassuring, Terse+Courteous and Playful+Direct really conflicts? Keep "later choice wins"?
-- **Files:** plume.py, tests/test_v193_tone_blending.py (new), tests/test_v184_capture_replies.py, version assertions in three tests, CHANGELOG.md, ROADMAP.md, docs/SESSION_HANDOFF.md.
-- **Branch:** `main`, v1.93 pushed, tagged and released on GitHub (17 Dec 2026).
 
 ---

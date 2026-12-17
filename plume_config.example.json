@@ -61,5 +61,6 @@
   "quick_compose_hotkey_chord": "",
   "phrasebook_save_book": "ESO chat",
   "capture_chat_channels": ["say", "zone"],
-  "capture_watch_debug_log": false
+  "capture_watch_debug_log": false,
+  "stream_responses": false
 }

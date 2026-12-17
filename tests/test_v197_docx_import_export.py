@@ -837,7 +837,7 @@ class TestBuildSpecDocx(unittest.TestCase):
 
 class TestVersion(unittest.TestCase):
     def test_app_version(self):
-        self.assertEqual(plume.APP_VERSION, "1.97")
+        self.assertEqual(plume.APP_VERSION, "1.98")
 
 
 if __name__ == "__main__":
