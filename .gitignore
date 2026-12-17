@@ -48,6 +48,16 @@ CLAUDE.local.md
 # Local handoff archive - kept on disk, never committed.
 docs/SESSION_HANDOFF_ARCHIVE.md
 
+# Local agent, session, planning, documentation and automation files (v2.01):
+# kept on disk for local workflows, never tracked or pushed to GitHub.
+memory.md
+ROADMAP.md
+ROADMAP_ARCHIVE.md
+CLAUDE.md
+AGENTS.md
+docs/
+n8n/
+
 # OCR proof-of-concept reports (tools/ocr_poc.py) quote chat text. The default
 # samples folder is under notes/ (ignored above); these cover any other --samples.
 ocr_report.md

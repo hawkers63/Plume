@@ -63,5 +63,7 @@
   "capture_chat_channels": ["say", "zone"],
   "capture_watch_debug_log": false,
   "capture_zone_address_sender": false,
+  "capture_reply_lowercase": false,
+  "capture_reply_emoticon": "",
   "stream_responses": false
 }

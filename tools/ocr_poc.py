@@ -61,9 +61,9 @@ from datetime import datetime
 from pathlib import Path
 
 try:
-    from PIL import Image, ImageChops, ImageOps, ImageStat
+    from PIL import Image, ImageChops, ImageFilter, ImageOps, ImageStat
 except ImportError:  # pragma: no cover - only the image steps need Pillow
-    Image = ImageChops = ImageOps = ImageStat = None
+    Image = ImageChops = ImageFilter = ImageOps = ImageStat = None
 
 
 # ---------------------------------------------------------------------------
@@ -98,6 +98,13 @@ TRIAL_SAMPLES = 20  # notes_034 asks for 20 representative messages
 GLOBAL_THRESHOLD = 170
 KEY_MIN_VALUE = 170       # HSV value (brightness), 0-255
 KEY_MAX_SATURATION = 60   # HSV saturation, 0-255: white and pale grey text
+# v2.01: ESO chat glyphs sit against a dark outline/shadow (value <= 115),
+# whereas bright 3D scenery shining through the semi-transparent chat box
+# does not. Keeping bright pixels within a short reach of a dark pixel cuts
+# background leaks without dropping text strokes. BoxBlur(5) > 0 is
+# mathematically identical to MaxFilter(11) (~1.7 px at 1x) and ~30x faster.
+KEY_OUTLINE_DARK_VALUE = 115
+KEY_OUTLINE_REACH_PX = 5
 # Extra (centre, tolerance) hue windows in degrees for coloured chat channels,
 # such as ((210, 15),) for a blue group channel. Empty: white text only.
 # Plume passes the channels chosen in its Settings instead (plume.CHAT_CHANNELS,
@@ -361,12 +368,17 @@ def invert(img):
 
 
 def colour_key(img, min_value=KEY_MIN_VALUE, max_saturation=KEY_MAX_SATURATION,
-               hue_windows=CHAT_HUE_WINDOWS):
+               hue_windows=CHAT_HUE_WINDOWS,
+               outline_dark_value=KEY_OUTLINE_DARK_VALUE,
+               outline_reach=KEY_OUTLINE_REACH_PX):
     """Keep chat-coloured pixels as black text on white; drop everything else.
 
     A pixel is kept when it is bright (HSV value >= min_value) and either
     pale (saturation <= max_saturation, white text) or inside one of the
-    (centre, tolerance) hue windows in degrees (coloured channels).
+    (centre, tolerance) hue windows in degrees (coloured channels). When the
+    crop also contains dark chat backdrop/outline pixels (value <=
+    outline_dark_value), bright pixels far from any dark outline (e.g. pale
+    3D scenery behind ESO's semi-transparent chat box) are suppressed (v2.01).
     """
     hue, saturation, value = img.convert("RGB").convert("HSV").split()
     bright = value.point(_lut(lambda v: v >= min_value))
@@ -377,6 +389,14 @@ def colour_key(img, min_value=KEY_MIN_VALUE, max_saturation=KEY_MAX_SATURATION,
         in_window = hue.point(_lut(
             lambda h: min(abs(h - centre_255), 256 - abs(h - centre_255)) <= tolerance_255))
         keep = ImageChops.lighter(keep, ImageChops.multiply(bright, in_window))
+    if (outline_dark_value is not None and outline_reach
+            and outline_reach > 0 and ImageFilter is not None):
+        dark = value.point(_lut(lambda v: v <= outline_dark_value))
+        if dark.getbbox() is not None:
+            near_dark = dark.filter(
+                ImageFilter.BoxBlur(outline_reach)
+            ).point(_lut(lambda v: v > 0))
+            keep = ImageChops.multiply(keep, near_dark)
     return ImageOps.invert(keep)
 
 
@@ -597,7 +617,10 @@ def number_changes(truth, text):
 _OPEN = r"[\[\(\{\|]"
 _CLOSE = r"[\]\)\}\|]"
 _NAME = r"[^\n\[\]\(\)\{\}\|:]{1,48}?"
-_VERB = r"(?:says|dit|whispers|chuchote|yells|crie)\b"
+_VERB = r"(?:says?|dit|whispers|chuchote|yells|crie)\b"
+# v2.01: common ESO font misreads of 'says' / 'dit' (colon required, like
+# _CHANNEL, so ordinary body words are never split as sender labels).
+_SAY_OCR_VERB = r"(?:[s5]a[yv][s5]?|d[i1l]t)"
 # v1.91: a channel word after the name, as in "[Name] zone: ". Tesseract
 # misreads "zone" ("once", "7onc", "z0ne"), so a short pattern stands in for
 # it; the name may hold a misread colon ("[Aaa: Bbb]"). The colon after the
@@ -609,9 +632,9 @@ _LABELS = (
     # "[Name] says: ", tolerant of a misread or missing bracket or colon.
     re.compile(r"^\s*(?:{o}{n}{c}?|{n}{c})\s*{v}\s*[:;.,]?\s*".format(
         o=_OPEN, n=_NAME, c=_CLOSE, v=_VERB), re.IGNORECASE),
-    # "[Name] zone: " and other channel words, tolerant of misreads (v1.91).
-    re.compile(r"^\s*(?:{o}{n}{c}?|{n}{c})\s*{ch}\s*[:;.,]\s*".format(
-        o=_OPEN, n=_CHANNEL_NAME, c=_CLOSE, ch=_CHANNEL), re.IGNORECASE),
+    # "[Name] savs: " / "[Name] d1t: " and "[Name] zone: " (colon required).
+    re.compile(r"^\s*(?:{o}{n}{c}?|{n}{c})\s*(?:{ch}|{sv})\s*[:;.,]\s*".format(
+        o=_OPEN, n=_CHANNEL_NAME, c=_CLOSE, ch=_CHANNEL, sv=_SAY_OCR_VERB), re.IGNORECASE),
     # "[Zone] [Name]: " and "[Name]: ".
     re.compile(r"^\s*(?:{o}{n}{c}\s*){{1,2}}[:;]\s*".format(o=_OPEN, n=_NAME, c=_CLOSE)),
 )

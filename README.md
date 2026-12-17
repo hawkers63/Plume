@@ -518,6 +518,22 @@ source.
   banner confirms with the French and its English check. It uses Claude (key
   and privacy notice needed); if that is missing or fails, a notice appears
   and the clipboard is not changed.
+- **‘Say’ OCR & copy-time chat reply finishing touches (v2.01):** dark-outline
+  halo filtering in the OCR colour key suppresses bright 3D scenery behind
+  ESO's semi-transparent chat box, and deterministic post-OCR normalisation
+  fixes common ESO ‘Say’ character slips (`bonjour |` → `bonjour !`, broken
+  French elision apostrophes, NFC diacritics, and `says`/`dit` sender
+  boundaries). `QuickReplyBanner` frames ‘Say’ messages clearly and keeps
+  every reply strictly **one-click copy to clipboard** (retry-hardened; Plume
+  never injects keystrokes into ESO). Two opt-in Settings switches under Chat
+  capture — **Lowercase ESO chat replies (copy-time only)**
+  (`capture_reply_lowercase`) and **Auto-append chat reply emoticon**
+  (`capture_reply_emoticon`, e.g. `None`, `:)`, `:p`, `xD`, `o/`, `^_^`) — plus
+  matching session-only pills on **Quick compose** apply strictly at copy time
+  to ESO chat replies (never to main-window translations or LLM prompts),
+  preserving `@Sender` and ASCII emoticon casing (for example,
+  `c'est sympa de te revoir ici. xD`), avoiding duplicate trailing emoticons,
+  and respecting ESO's 350-character limit.
 - **+ Phrasebook (v1.90)** now saves straight into a saved book (default
   **ESO chat**, name set in Settings, created if missing), so entries survive
   Clear and exit. Phrasebook entries may be up to 350 characters.

@@ -128,7 +128,7 @@ except Exception:  # pragma: no cover
 # ===========================================================================
 
 APP_NAME = "Plume"
-APP_VERSION = "2.00"
+APP_VERSION = "2.01"
 APP_TITLE = "Plume \u2014 French \u2194 English conversation helper"
 # Ensure this release metadata aligns with COPYRIGHT and LICENSE.
 APP_COPYRIGHT = (
@@ -874,13 +874,15 @@ _CHAT_CHANNEL_ALIASES = (
     (re.compile(r"^(?:groupe?|party)$", re.IGNORECASE), "group"),
     (re.compile(r"^guilde?\s*\d?$", re.IGNORECASE), "guild"),
     (re.compile(r"^(?:officer|officier)\s*\d?$", re.IGNORECASE), "officer"),
-    (re.compile(r"^(?:says?|dit)$", re.IGNORECASE), "say"),
+    (re.compile(r"^(?:[s5]a[yv][s5]?|d[i1l]t)$", re.IGNORECASE), "say"),
     (re.compile(r"^(?:yells?|crie)$", re.IGNORECASE), "yell"),
 )
-# "[Name] zone:" - a name, an optional closing bracket, then the channel word.
+# "[Name] zone:" or "[Name]says:" - a name, an optional closing bracket, then
+# the channel word (space optional when a closing bracket separates them, v2.01).
 _CHAT_LABEL_PARTS_RE = re.compile(
-    r"^\s*[\[\(\{\|]?\s*([^\n\[\]\(\)\{\}\|]{1,48}?)\s*[\]\)\}\|]?"
-    r"\s+([A-Za-z0-9]{2,8}(?:\s*\d)?)\s*[:;.,]?\s*$"
+    r"^\s*(?:[\[\(\{\|]?\s*([^\n\[\]\(\)\{\}\|]{1,48}?)\s*[\]\)\}\|]\s*"
+    r"|[\[\(\{\|]?\s*([^\n\[\]\(\)\{\}\|]{1,48}?)\s+)"
+    r"([A-Za-z0-9]{2,8}(?:\s*\d)?)\s*[:;.,]?\s*$"
 )
 _CHANNEL_BANNER_HEADERS = {
     name: "French {} chat \u2014 reply copied to clipboard".format(name)
@@ -927,8 +929,9 @@ def parse_chat_label(label) -> ChatLabel:
     raw = label.strip()
     match = _CHAT_LABEL_PARTS_RE.match(raw)
     if match:
-        return ChatLabel(match.group(1).strip(" :;.,@"),
-                         _channel_from_token(match.group(2)), raw)
+        sender_part = match.group(1) or match.group(2) or ""
+        return ChatLabel(sender_part.strip(" :;.,@"),
+                         _channel_from_token(match.group(3)), raw)
     brackets = re.findall(
         r"[\[\(\{\|]\s*([^\]\)\}\|\n]{1,48}?)\s*[\]\)\}\|]", raw)
     if len(brackets) >= 2:  # "[Zone] [Name]:"
@@ -1006,12 +1009,222 @@ def format_zone_addressed_reply(
     if len(combined) <= max_chars:
         return combined
     budget = max(1, max_chars - len(prefix))
-    trimmed = reply[:budget].rstrip()
-    if " " in trimmed and len(reply) > budget and reply[budget] != " ":
+    trimmed = _trim_whole_words(reply, budget)
+    return prefix + trimmed
+
+
+def _trim_whole_words(text: str, budget: int) -> str:
+    """Trim *text* to at most *budget* characters on a whole-word boundary."""
+    if budget < 1 or not text:
+        return ""
+    if len(text) <= budget:
+        return text.rstrip()
+    trimmed = text[:budget].rstrip()
+    if " " in trimmed and len(text) > budget and text[budget] != " ":
         head = trimmed.rsplit(" ", 1)[0].rstrip()
         if head:
             trimmed = head
-    return prefix + trimmed
+    return trimmed
+
+
+# --- Copy-time ESO chat reply finishing touches (v2.01) ----------------------
+# Plain 7-bit ASCII emoticons only (ESO renders Unicode emoji as blank boxes),
+# aligned with v1.87's _EMOJI_TO_ASCII and FINISHING_TOUCH_CATALOGUE.
+# Applied strictly at copy time on QuickReplyBanner and QuickComposeBar; never
+# sent to LLM prompts and never applied to main-window translations.
+CHAT_REPLY_EMOTICON_NONE = "None"
+CHAT_REPLY_EMOTICON_CATALOGUE = (
+    ("", CHAT_REPLY_EMOTICON_NONE),
+    (":)", ":) (smile)"),
+    (":D", ":D (big grin)"),
+    (";)", ";) (wink)"),
+    (":p", ":p (playful)"),
+    ("xD", "xD (laughing)"),
+    ("<3", "<3 (love)"),
+    ("^^", "^^ (happy)"),
+    ("^_^", "^_^ (cheerful)"),
+    ("o/", "o/ (wave)"),
+    ("B)", "B) (cool)"),
+    (":/", ":/ (unsure)"),
+    (":o", ":o (surprised)"),
+    (":|", ":| (deadpan)"),
+    (":(", ":( (sad)"),
+    (":'(", ":'( (tearful)"),
+)
+CHAT_REPLY_EMOTICONS = tuple(
+    raw for raw, _label in CHAT_REPLY_EMOTICON_CATALOGUE
+)
+_CHAT_REPLY_EMOTICON_LABELS = dict(CHAT_REPLY_EMOTICON_CATALOGUE)
+_CHAT_REPLY_EMOTICON_BY_LABEL = {
+    label.casefold(): raw for raw, label in CHAT_REPLY_EMOTICON_CATALOGUE
+}
+_CHAT_REPLY_EMOTICON_SET = frozenset(CHAT_REPLY_EMOTICONS)
+_ASCII_EMOTICON_TOKEN_PATTERN = (
+    r"(?::[-']?[)(DPpOo/|\\]|;[-]?[)DPp]|B-?\)|[xX]D|<3|\^\^|\^_\^|"
+    r"o/|\\o/|T_T|>_<|-_-)"
+)
+_TRAILING_EMOTICON_RE = re.compile(
+    r"(?:^|\s)" + _ASCII_EMOTICON_TOKEN_PATTERN + r"$"
+)
+_STANDALONE_EMOTICON_RE = re.compile(
+    r"(?<!\S)" + _ASCII_EMOTICON_TOKEN_PATTERN + r"(?!\S)"
+)
+_LEADING_AT_HANDLE_RE = re.compile(
+    r"^(@[A-Za-z0-9][A-Za-z0-9._'-]{1,31})(?=\s|$)"
+)
+BANNER_COPIED_CONFIRMATION = "Copied to clipboard \u2014 paste in ESO (Ctrl+V)"
+
+
+def coerce_chat_reply_emoticon(value) -> str:
+    """Validate a pre-selected ESO chat reply emoticon; unknown -> '' (v2.01)."""
+    if not isinstance(value, str):
+        return ""
+    text = value.strip()
+    if not text or text.casefold() == CHAT_REPLY_EMOTICON_NONE.casefold():
+        return ""
+    if text in _CHAT_REPLY_EMOTICON_SET:
+        return text
+    return _CHAT_REPLY_EMOTICON_BY_LABEL.get(text.casefold(), "")
+
+
+def chat_reply_emoticon_display(value) -> str:
+    """Display label for a chat-reply emoticon setting ('None' when off)."""
+    raw = coerce_chat_reply_emoticon(value)
+    return _CHAT_REPLY_EMOTICON_LABELS.get(raw, CHAT_REPLY_EMOTICON_NONE)
+
+
+def reply_ends_with_emoticon(text: str) -> bool:
+    """True when *text* already ends with a standalone ASCII emoticon."""
+    if not isinstance(text, str):
+        return False
+    return bool(_TRAILING_EMOTICON_RE.search(text.rstrip()))
+
+
+def _lowercase_preserving_emoticons(text: str) -> str:
+    """Lowercase *text* while keeping exact casing on standalone ASCII emoticons."""
+    if not text:
+        return ""
+    parts = []
+    pos = 0
+    for match in _STANDALONE_EMOTICON_RE.finditer(text):
+        if match.start() > pos:
+            parts.append(text[pos:match.start()].lower())
+        parts.append(match.group(0))
+        pos = match.end()
+    if pos < len(text):
+        parts.append(text[pos:].lower())
+    return "".join(parts)
+
+
+def lowercase_chat_reply(text: str, *, preserve_prefix: str = "") -> str:
+    """Lowercase a chat reply body at copy time without altering @Sender or
+    standalone ASCII emoticon casing (e.g. 'xD', ':p', ':D') (v2.01)."""
+    if not isinstance(text, str) or not text:
+        return ""
+    if preserve_prefix and text.startswith(preserve_prefix):
+        return preserve_prefix + _lowercase_preserving_emoticons(
+            text[len(preserve_prefix):]
+        )
+    match = _LEADING_AT_HANDLE_RE.match(text)
+    if match:
+        prefix = match.group(1)
+        return prefix + _lowercase_preserving_emoticons(text[len(prefix):])
+    return _lowercase_preserving_emoticons(text)
+
+
+def append_chat_reply_emoticon(
+    reply_french: str,
+    emoticon: str = "",
+    *,
+    max_chars: int = ESO_CHAT_MAX_CHARS,
+) -> str:
+    """Append a pre-selected ESO-safe ASCII emoticon at copy time (v2.01).
+
+    Skips appending when *emoticon* is blank/invalid or when the reply already
+    ends with an ASCII emoticon. Enforces *max_chars* (ESO 350 limit) on a
+    whole-word boundary without ever truncating mid-emoticon.
+    """
+    reply = (reply_french or "").strip()
+    emote = coerce_chat_reply_emoticon(emoticon)
+    if not reply or not emote:
+        return reply
+    if reply_ends_with_emoticon(reply):
+        return reply
+    suffix = " " + emote
+    if len(reply) + len(suffix) <= max_chars:
+        return reply + suffix
+    budget = max_chars - len(suffix)
+    if budget < 1:
+        return _trim_whole_words(reply, max(1, max_chars))
+    trimmed = _trim_whole_words(reply, budget)
+    if not trimmed:
+        return emote[:max_chars]
+    return trimmed + suffix
+
+
+def format_chat_reply_for_copy(
+    reply_french: str,
+    *,
+    sender: str = "",
+    channel: str = "",
+    address_sender: bool = False,
+    lowercase: bool = False,
+    emoticon: str = "",
+    max_chars: int = ESO_CHAT_MAX_CHARS,
+) -> str:
+    """Compose copy-time ESO chat reply finishing touches (v2.01).
+
+    Applies (copy-time only, never sent to the model):
+    1. Optional lowercase on the reply body (preserving '@Sender' and ASCII
+       emoticon casing such as 'xD' and ':p').
+    2. Optional pre-selected ESO-safe ASCII emoticon (avoiding duplicate
+       trailing emoticons).
+    3. Optional '@Sender ' prefix for zone/group/guild/officer channels.
+    Respects *max_chars* (ESO 350 limit) gracefully without cutting mid-word
+    or mid-emoticon.
+    """
+    reply = (reply_french or "").strip()
+    if not reply:
+        return ""
+    chan = (channel or "").strip().casefold()
+    clean_sender = sanitise_chat_sender(sender) if address_sender else ""
+    prefix = ""
+    existing_prefix = ""
+    if clean_sender and chan in _ZONE_ADDRESS_CHANNELS:
+        at_sender = "@" + clean_sender
+        if reply.casefold().startswith(at_sender.casefold()):
+            existing_prefix = reply[:len(at_sender)]
+        else:
+            prefix = at_sender + " "
+    body = (
+        lowercase_chat_reply(reply, preserve_prefix=existing_prefix)
+        if lowercase else reply
+    )
+    emote = coerce_chat_reply_emoticon(emoticon)
+    body_budget = max_chars - len(prefix)
+    if emote and not reply_ends_with_emoticon(body):
+        if body_budget >= len(emote) + 2:
+            body = append_chat_reply_emoticon(body, emote, max_chars=body_budget)
+        else:
+            body = _trim_whole_words(body, max(1, body_budget))
+    elif prefix and len(prefix) + len(body) > max_chars:
+        body = _trim_whole_words(body, max(1, body_budget))
+    return (prefix + body) if prefix else body
+
+
+def format_banner_incoming_caption(channel: str = "", sender: str = "") -> str:
+    """Channel-aware caption above the incoming message on QuickReplyBanner (v2.01)."""
+    chan = channel.strip().casefold() if isinstance(channel, str) else ""
+    clean_sender = sanitise_chat_sender(sender)
+    if chan == "say":
+        if clean_sender:
+            return "Say chat \u2014 {} said:".format(clean_sender)
+        return "Say chat \u2014 They said:"
+    if chan in ("zone", "group", "guild", "officer", "yell") and clean_sender:
+        return "{} \u2014 {} said:".format(chan.capitalize(), clean_sender)
+    if clean_sender:
+        return "{} said:".format(clean_sender)
+    return "They said:"
 
 
 def quick_reply_banner_header(channel="") -> str:
@@ -1160,15 +1373,15 @@ _FALLBACK_LABEL_RES = (
     re.compile(
         r"^\s*(?:[\[\(\{\|][^\n\[\]\(\)\{\}\|:]{1,48}?[\]\)\}\|]?|"
         r"[^\n\[\]\(\)\{\}\|:]{1,48}?[\]\)\}\|])\s*"
-        r"(?:says|dit|whispers|chuchote|yells|crie)\b\s*[:;.,]?\s*",
+        r"(?:says?|dit|whispers|chuchote|yells|crie)\b\s*[:;.,]?\s*",
         re.IGNORECASE,
     ),
-    # v1.91: "[Name] zone: " and other channel words (tools/ocr_poc.py).
+    # v1.91/v2.01: "[Name] zone: ", "[Name] savs: ", "[Name] d1t: " (colon required).
     re.compile(
         r"^\s*(?:[\[\(\{\|][^\n\[\]\(\)\{\}\|]{1,48}?[\]\)\}\|]?|"
         r"[^\n\[\]\(\)\{\}\|]{1,48}?[\]\)\}\|])\s*"
         r"(?:[z27sil]?[o0]n[ce]{1,2}|groupe?|party|guilde?\s*\d?|"
-        r"officer\s*\d?|officier\s*\d?)\s*[:;.,]\s*",
+        r"officer\s*\d?|officier\s*\d?|[s5]a[yv][s5]?|d[i1l]t)\s*[:;.,]\s*",
         re.IGNORECASE,
     ),
     re.compile(
@@ -2975,6 +3188,9 @@ DEFAULT_CONFIG = {
     "capture_watch_debug_log": False,
     # Opt-in copy-time @Sender prefix for zone/group/guild replies (v1.99).
     "capture_zone_address_sender": False,
+    # Opt-in copy-time ESO chat reply finishing touches (v2.01).
+    "capture_reply_lowercase": False,
+    "capture_reply_emoticon": "",
     # Opt-in response streaming & mid-generation cancel (v1.98, notes_036 6.3).
     "stream_responses": False,
 }
@@ -3337,6 +3553,11 @@ def load_config():
     config["capture_zone_address_sender"] = _coerce_bool(
         config.get("capture_zone_address_sender"),
         DEFAULT_CONFIG["capture_zone_address_sender"])
+    config["capture_reply_lowercase"] = _coerce_bool(
+        config.get("capture_reply_lowercase"),
+        DEFAULT_CONFIG["capture_reply_lowercase"])
+    config["capture_reply_emoticon"] = coerce_chat_reply_emoticon(
+        config.get("capture_reply_emoticon"))
     config["quick_compose_hotkey_chord"] = coerce_quick_compose_chord(
         config.get("quick_compose_hotkey_chord"))
     if quick_compose_chord_conflict(
@@ -3428,6 +3649,8 @@ _PORTABLE_PREFERENCE_KEYS = (
     "phrasebook_save_book",
     "stream_responses",
     "capture_zone_address_sender",
+    "capture_reply_lowercase",
+    "capture_reply_emoticon",
 )
 
 
@@ -3494,11 +3717,16 @@ def _normalise_portable_settings(raw_settings: dict) -> dict:
         "preserve_speech_pitch",
         "stream_responses",
         "capture_zone_address_sender",
+        "capture_reply_lowercase",
     ):
         if bool_key in raw_settings:
             out[bool_key] = _coerce_bool(
                 raw_settings.get(bool_key), DEFAULT_CONFIG[bool_key]
             )
+    if "capture_reply_emoticon" in raw_settings:
+        out["capture_reply_emoticon"] = coerce_chat_reply_emoticon(
+            raw_settings.get("capture_reply_emoticon")
+        )
     if "speech_rate" in raw_settings:
         out["speech_rate"] = normalise_speech_rate(raw_settings.get("speech_rate"))
     if "reply_tone" in raw_settings:
@@ -9511,6 +9739,24 @@ def _open_clipboard_with_retry(user32, hwnd, attempts=CLIPBOARD_OPEN_ATTEMPTS,
     return False
 
 
+def copy_text_with_retry(widget, text: str, attempts=CLIPBOARD_OPEN_ATTEMPTS,
+                         delay=CLIPBOARD_OPEN_RETRY_DELAY,
+                         sleep=time.sleep) -> bool:
+    """Copy plain *text* to the Tk clipboard with brief retry on contention (v2.01)."""
+    if not text or widget is None:
+        return False
+    tcl_error = getattr(tk, "TclError", RuntimeError)
+    for attempt in range(max(1, int(attempts))):
+        try:
+            widget.clipboard_clear()
+            widget.clipboard_append(text)
+            return True
+        except tcl_error:
+            if attempt < attempts - 1:
+                sleep(delay)
+    return False
+
+
 def format_plain_text_to_html(text) -> str:
     """Plain text as HTML paragraphs (v1.95): a blank line starts a new
     <p>; single line breaks become <br>. Everything is escaped."""
@@ -10795,6 +11041,41 @@ if GUI_AVAILABLE:
                 variable=self.zone_address_sender_var,
             ).grid(row=row, column=0, sticky="w", **pad)
             row += 1
+            # v2.01: opt-in copy-time lowercase and auto-append ASCII emoticon
+            # for ESO chat replies (QuickReplyBanner & QuickComposeBar only).
+            self.reply_lowercase_var = ctk.BooleanVar(
+                value=self._config.get("capture_reply_lowercase") is True)
+            ctk.CTkCheckBox(
+                body,
+                text="Lowercase ESO chat replies (copy-time only)",
+                variable=self.reply_lowercase_var,
+            ).grid(row=row, column=0, sticky="w", **pad)
+            row += 1
+            emoticon_row = ctk.CTkFrame(body, fg_color="transparent")
+            emoticon_row.grid(row=row, column=0, sticky="w", **pad)
+            ctk.CTkLabel(
+                emoticon_row, text="Auto-append chat reply emoticon"
+            ).grid(row=0, column=0, sticky="w", padx=(0, 8))
+            self.reply_emoticon_var = ctk.StringVar(
+                value=chat_reply_emoticon_display(
+                    self._config.get("capture_reply_emoticon")
+                )
+            )
+            ctk.CTkOptionMenu(
+                emoticon_row,
+                variable=self.reply_emoticon_var,
+                values=[label for _raw, label in CHAT_REPLY_EMOTICON_CATALOGUE],
+                width=165,
+            ).grid(row=0, column=1, sticky="w")
+            row += 1
+            ctk.CTkLabel(
+                body,
+                text="Applies to ESO chat replies (banner and Quick compose) "
+                     "at copy time only — never sent to the model. Preserves "
+                     "@Sender and emoticon casing (e.g. xD, :p).",
+                text_color="gray60", wraplength=460, justify="left", anchor="w",
+            ).grid(row=row, column=0, sticky="w", padx=16, pady=(0, 4))
+            row += 1
 
             # v1.91: an opt-in local log of each Watch decision.
             self.watch_debug_log_var = ctk.BooleanVar(
@@ -11117,6 +11398,10 @@ if GUI_AVAILABLE:
                 self.watch_debug_log_var.get())
             self._config["capture_zone_address_sender"] = bool(
                 self.zone_address_sender_var.get())
+            self._config["capture_reply_lowercase"] = bool(
+                self.reply_lowercase_var.get())
+            self._config["capture_reply_emoticon"] = coerce_chat_reply_emoticon(
+                self.reply_emoticon_var.get())
             try:
                 set_launch_at_sign_in(want_launch)
             except ConfigError as exc:
@@ -11370,10 +11655,7 @@ if GUI_AVAILABLE:
             ).grid(row=4, column=0)
 
         def _copy(self, text):
-            if not text:
-                return
-            self.clipboard_clear()
-            self.clipboard_append(text)
+            return copy_text_with_retry(self, text)
 
         def _reload_entries(self):
             """Read the file afresh so a concurrent main-window save is not
@@ -12921,13 +13203,18 @@ if GUI_AVAILABLE:
         def __init__(self, master, *, corner=DEFAULT_BANNER_CORNER, anchor=None,
                      on_submit=None, on_cancel=None, context_text="",
                      initial_tone=DEFAULT_REPLY_TONE,
-                     sender_label="", initial_address_sender=False):
+                     sender_label="", initial_address_sender=False,
+                     initial_lowercase=False, initial_emoticon=""):
             super().__init__(master)
             self.tone = coerce_reply_tone(initial_tone)  # session only (v1.92)
             self._sender_label = sanitise_chat_sender(sender_label)
             self.address_sender = (
                 bool(initial_address_sender) and bool(self._sender_label)
             )  # session only (v1.99)
+            self.reply_lowercase = bool(initial_lowercase)  # session only (v2.01)
+            self.reply_emoticon = coerce_chat_reply_emoticon(
+                initial_emoticon
+            )  # session only (v2.01)
             self._closed = False
             self._had_focus = False
             self._busy = False
@@ -12969,6 +13256,39 @@ if GUI_AVAILABLE:
                 activeforeground=fg, relief="flat", bd=0, padx=6,
                 font=("Segoe UI", 8), cursor="hand2", takefocus=0)
             self.tone_button.pack(side="right", padx=(8, 0))
+            self._pill_palette = (accent, muted)
+            self.emoticon_button = tk.Button(
+                row,
+                text=self.reply_emoticon or "emote",
+                command=self.cycle_emoticon,
+                bg=field,
+                fg=accent if self.reply_emoticon else muted,
+                activebackground=field,
+                activeforeground=fg,
+                relief="flat",
+                bd=0,
+                padx=6,
+                font=("Segoe UI", 8),
+                cursor="hand2",
+                takefocus=0,
+            )
+            self.emoticon_button.pack(side="right", padx=(6, 0))
+            self.lowercase_button = tk.Button(
+                row,
+                text="lower" if self.reply_lowercase else "Aa",
+                command=self.toggle_lowercase,
+                bg=field,
+                fg=accent if self.reply_lowercase else muted,
+                activebackground=field,
+                activeforeground=fg,
+                relief="flat",
+                bd=0,
+                padx=6,
+                font=("Segoe UI", 8),
+                cursor="hand2",
+                takefocus=0,
+            )
+            self.lowercase_button.pack(side="right", padx=(6, 0))
             self.address_button = None
             self._address_palette = (accent, muted)
             if self._sender_label:
@@ -13043,6 +13363,38 @@ if GUI_AVAILABLE:
                         text="+ @Name" if self.address_sender else "@Name",
                         fg=accent if self.address_sender else muted,
                     )
+                self.entry.focus_force()
+            except tk.TclError:  # pragma: no cover - closing
+                pass
+
+        def toggle_lowercase(self):
+            """Toggle copy-time lowercase reply formatting for this bar only (v2.01)."""
+            self.reply_lowercase = not self.reply_lowercase
+            accent, muted = self._pill_palette
+            try:
+                self.lowercase_button.configure(
+                    text="lower" if self.reply_lowercase else "Aa",
+                    fg=accent if self.reply_lowercase else muted,
+                )
+                self.entry.focus_force()
+            except tk.TclError:  # pragma: no cover - closing
+                pass
+
+        def cycle_emoticon(self):
+            """Cycle copy-time auto-append ASCII emoticon for this bar only (v2.01)."""
+            try:
+                index = CHAT_REPLY_EMOTICONS.index(self.reply_emoticon)
+            except ValueError:
+                index = 0
+            self.reply_emoticon = CHAT_REPLY_EMOTICONS[
+                (index + 1) % len(CHAT_REPLY_EMOTICONS)
+            ]
+            accent, muted = self._pill_palette
+            try:
+                self.emoticon_button.configure(
+                    text=self.reply_emoticon or "emote",
+                    fg=accent if self.reply_emoticon else muted,
+                )
                 self.entry.focus_force()
             except tk.TclError:  # pragma: no cover - closing
                 pass
@@ -13166,6 +13518,7 @@ if GUI_AVAILABLE:
         """
 
         def __init__(self, master, header, *, incoming_english="",
+                     incoming_caption="They said:",
                      reply_french="", reply_english="", body_text="",
                      warning="", duration_seconds=DEFAULT_CAPTURE_BANNER_SECONDS,
                      on_more=None, more_label="10 replies", on_close=None,
@@ -13251,8 +13604,14 @@ if GUI_AVAILABLE:
 
             if is_reply:
                 if incoming_english:
+                    caption_text = (
+                        incoming_caption.strip()
+                        if isinstance(incoming_caption, str)
+                        and incoming_caption.strip()
+                        else "They said:"
+                    )
                     tk.Label(
-                        outer, text="They said:", bg=bg, fg=muted,
+                        outer, text=caption_text, bg=bg, fg=muted,
                         font=("Segoe UI", 9, "bold"), anchor="w",
                     ).pack(fill="x", pady=(6, 0))
                     tk.Label(
@@ -13374,12 +13733,16 @@ if GUI_AVAILABLE:
                 text_box = tk.Frame(row, bg=row_bg)
                 text_box.pack(side="left", fill="x", expand=True)
                 style = choice.get("style") or ""
+                clickable = callable(self._on_pick)
                 if not several:
-                    caption = "Copied reply (FR):"
+                    caption = (
+                        "Copied reply (FR) \u00b7 click to copy again"
+                        if clickable else "Copied reply (FR):"
+                    )
                 elif chosen:
-                    caption = "{} · copied".format(style or "Reply")
+                    caption = "{} \u00b7 copied".format(style or "Reply")
                 else:
-                    caption = "{} · click to copy".format(style or "Reply")
+                    caption = "{} \u00b7 click to copy".format(style or "Reply")
                 wrap = 340 if several else 380
                 labels = [
                     tk.Label(text_box, text=caption, bg=row_bg,
@@ -13401,8 +13764,9 @@ if GUI_AVAILABLE:
                         justify="left", wraplength=wrap))
                 for label in labels:
                     label.pack(fill="x")
-                if several:
+                if clickable:
                     for widget in [row, text_box] + labels:
+                        widget.configure(cursor="hand2")
                         widget.bind("<Button-1>",
                                     lambda _e, i=index: self._pick(i), add="+")
             if self._hover_bound:
@@ -13414,10 +13778,14 @@ if GUI_AVAILABLE:
             if self._closed or not 0 <= index < len(self._choices):
                 return
             self._selected = index
+            note = None
             if callable(self._on_pick):
-                self._on_pick(index)
+                note = self._on_pick(index)
             self._render_choices()
-            self._place()
+            if isinstance(note, str) and note:
+                self._show_note(note)
+            else:
+                self._place()
 
         def _show_note(self, text):
             """A one-line confirmation on the banner itself (no focus change)."""
@@ -16391,9 +16759,25 @@ if GUI_AVAILABLE:
             channel = chat_channel_of(french_text)
             sender = chat_sender_of(french_text)
             address_on = bool(self.config_data.get("capture_zone_address_sender"))
-            copied_first = format_zone_addressed_reply(
-                first, sender, channel=channel, enabled=address_on
+            lower_on = bool(self.config_data.get("capture_reply_lowercase"))
+            emoticon = coerce_chat_reply_emoticon(
+                self.config_data.get("capture_reply_emoticon")
             )
+            display_choices = [
+                dict(
+                    c,
+                    french=format_chat_reply_for_copy(
+                        c["french"],
+                        sender=sender,
+                        channel=channel,
+                        address_sender=address_on,
+                        lowercase=lower_on,
+                        emoticon=emoticon,
+                    ),
+                )
+                for c in choices
+            ]
+            copied_first = display_choices[0]["french"]
             self._copy(copied_first)
             self._watch_last_copied_reply = copied_first
             self._remember_turn(incoming=french_text, reply=first)
@@ -16407,9 +16791,10 @@ if GUI_AVAILABLE:
             self._show_quick_reply_banner(
                 quick_reply_banner_header(channel),
                 incoming_english=incoming_english,
-                reply_french=first,
+                incoming_caption=format_banner_incoming_caption(channel, sender),
+                reply_french=copied_first,
                 reply_english=choices[0]["english"],
-                choices=choices,
+                choices=display_choices,
                 gloss=format_gloss_line(data.get("gloss")),
                 warning=warning,
                 on_more=lambda: self._open_replies_from_quiet(
@@ -16424,20 +16809,27 @@ if GUI_AVAILABLE:
             )
 
         def _quick_reply_pick(self, choice, *, sender="", channel=""):
-            """Copy another banner choice. Watch's self-reply guard and the
-            thread follow the pick; Plume's window is never raised."""
+            """Copy a banner choice to clipboard. Watch's self-reply guard and
+            the thread follow the pick; Plume's window is never raised."""
             text = choice.get("french", "") if isinstance(choice, dict) else ""
             if not text:
-                return
-            copied = format_zone_addressed_reply(
+                return ""
+            copied = format_chat_reply_for_copy(
                 text,
-                sender,
+                sender=sender,
                 channel=channel,
-                enabled=bool(self.config_data.get("capture_zone_address_sender")),
+                address_sender=bool(
+                    self.config_data.get("capture_zone_address_sender")
+                ),
+                lowercase=bool(self.config_data.get("capture_reply_lowercase")),
+                emoticon=coerce_chat_reply_emoticon(
+                    self.config_data.get("capture_reply_emoticon")
+                ),
             )
             self._copy(copied)
             self._watch_last_copied_reply = copied
             self._remember_turn(reply=text)
+            return BANNER_COPIED_CONFIRMATION
 
         def _save_chat_to_phrasebook(self, french_text, english_text, reply=None):
             """+ Phrasebook (v1.90): the message and the chosen reply go
@@ -16547,6 +16939,12 @@ if GUI_AVAILABLE:
                     initial_address_sender=bool(
                         self.config_data.get("capture_zone_address_sender")
                     ),
+                    initial_lowercase=bool(
+                        self.config_data.get("capture_reply_lowercase")
+                    ),
+                    initial_emoticon=coerce_chat_reply_emoticon(
+                        self.config_data.get("capture_reply_emoticon")
+                    ),
                     corner=coerce_banner_corner(
                         self.config_data.get("banner_corner")),
                     anchor=anchor,
@@ -16596,6 +16994,17 @@ if GUI_AVAILABLE:
                 context.get("channel", ""),
                 bool(getattr(bar, "address_sender", False)),
             )
+            bar_lower = getattr(bar, "reply_lowercase", None)
+            bar_emote = getattr(bar, "reply_emoticon", None)
+            copy_touches = (
+                bar_lower if isinstance(bar_lower, bool) else bool(
+                    self.config_data.get("capture_reply_lowercase")
+                ),
+                coerce_chat_reply_emoticon(
+                    bar_emote if isinstance(bar_emote, str)
+                    else self.config_data.get("capture_reply_emoticon")
+                ),
+            )
             self._compose_id += 1
             cid = self._compose_id
             bar.set_busy("Translating to French\u2026  (Esc cancels)")
@@ -16616,7 +17025,9 @@ if GUI_AVAILABLE:
                     payload = ("error", "An unexpected error occurred: {}".format(
                         exc.__class__.__name__))
                 self._capture_post(
-                    lambda: self._compose_delivered(cid, payload, address_info)
+                    lambda: self._compose_delivered(
+                        cid, payload, address_info, copy_touches
+                    )
                 )
 
             threading.Thread(target=worker, daemon=True).start()
@@ -16631,7 +17042,8 @@ if GUI_AVAILABLE:
                     "Claude API", attempt, attempts, reason, left) + "  (Esc cancels)",
                 wait)
 
-        def _compose_delivered(self, cid, payload, address_info=("", "", False)):
+        def _compose_delivered(self, cid, payload, address_info=("", "", False),
+                               copy_touches=None):
             if cid != self._compose_id:
                 return  # cancelled (Esc) or superseded
             kind, data = payload
@@ -16644,8 +17056,20 @@ if GUI_AVAILABLE:
                 return
             french = data["french"]
             sender, channel, address_on = address_info
-            copied = format_zone_addressed_reply(
-                french, sender, channel=channel, enabled=address_on
+            if isinstance(copy_touches, tuple) and len(copy_touches) == 2:
+                lower_on, emoticon = bool(copy_touches[0]), coerce_chat_reply_emoticon(copy_touches[1])
+            else:
+                lower_on = bool(self.config_data.get("capture_reply_lowercase"))
+                emoticon = coerce_chat_reply_emoticon(
+                    self.config_data.get("capture_reply_emoticon")
+                )
+            copied = format_chat_reply_for_copy(
+                french,
+                sender=sender,
+                channel=channel,
+                address_sender=address_on,
+                lowercase=lower_on,
+                emoticon=emoticon,
             )
             self._copy(copied)
             self._watch_last_copied_reply = copied
@@ -16655,6 +17079,9 @@ if GUI_AVAILABLE:
                 reply_french=copied, reply_english=data["english"],
                 choices=[{"style": "", "french": copied,
                           "english": data["english"]}],
+                on_pick=lambda _idx, txt=copied: (
+                    self._copy(txt), BANNER_COPIED_CONFIRMATION
+                )[1],
                 warning=(QUICK_REPLY_TRIMMED_WARNING.format(
                     limit=ESO_CHAT_MAX_CHARS) if data.get("trimmed") else ""))
 
@@ -17849,10 +18276,7 @@ if GUI_AVAILABLE:
             )
 
         def _copy(self, text):
-            if not text:
-                return
-            self.clipboard_clear()
-            self.clipboard_append(text)
+            return copy_text_with_retry(self, text)
 
         def _use_as_main(self, text):
             """Promote an alternative to the working main translation.

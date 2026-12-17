@@ -35,6 +35,7 @@ import math
 import os
 import re
 import time
+import unicodedata
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -425,6 +426,179 @@ _LETTER_OR_DIGIT = re.compile(r"[^\W_]")
 # space), so a line holding only these is kept.
 _SENTENCE_MARKS = frozenset(".,;:!?…'’\"«»()-")
 
+# Deterministic post-OCR character-recognition normalisation for ESO 'Say'
+# readings (v2.01). Strictly targets unmistakable ESO font / Tesseract -l fra
+# confusions without touching valid words, numbers, negations or sender names.
+_FRENCH_LETTER_CLASS = r"A-Za-zÀÂÆÇÉÈÊËÎÏÔŒÙÛÜŸàâæçéèêëîïôœùûüÿ"
+# Sender-label boundary: normalise OCR-misread 'says' / 'dit' tokens and ensure
+# a space between the closing bracket and verb ("[PlayerOne]savs:" ->
+# "[PlayerOne] says:"). Bracket glyphs themselves are left intact.
+_SAY_LABEL_VERB_RE = re.compile(
+    r"^(.*?)([\]\)\}\|])?\s*([s5]a[yv][s5]?|d[i1l]t)(\s*[:;.,]?\s*)$",
+    re.IGNORECASE,
+)
+# Trailing or sentence-ending exclamation mark misread as a pipe ('bonjour |').
+_PIPE_BANG_RE = re.compile(
+    r"(?<=[{}.,;?!»\)\"'])\s*\|(?=(?:\s|$))".format(_FRENCH_LETTER_CLASS)
+)
+# Broken French elision apostrophes: stray backtick/acute/prime or spurious
+# space right after the apostrophe ("C' est" -> "C'est", "d' avoir" -> "d'avoir").
+_ELISION_SPACE_RE = re.compile(
+    r"(?<!\w)(c|d|j|l|m|n|s|t|qu|jusqu|lorsqu|puisqu|quelqu|aujourd)"
+    r"(['’`´′])\s+(?=[{}])".format(_FRENCH_LETTER_CLASS),
+    re.IGNORECASE,
+)
+_ELISION_MARK_RE = re.compile(
+    r"(?<!\w)(c|d|j|l|m|n|s|t|qu|jusqu|lorsqu|puisqu|quelqu|aujourd)"
+    r"[`´′](?=[{}])".format(_FRENCH_LETTER_CLASS),
+    re.IGNORECASE,
+)
+# Leading pipe misread for 'l' before an elision apostrophe ("|'aide" -> "l'aide").
+_PIPE_ELISION_RE = re.compile(
+    r"(?<!\w)\|(['’])(?=[{}])".format(_FRENCH_LETTER_CLASS)
+)
+# Capital 'I' misread as '|' or '1' in "Il" before common French verbs.
+_IL_OCR_RE = re.compile(
+    r"(?<!\w)[|1]l(?=\s+(?:est|a|y|n['’]|ne|faut|va|peut|doit|veut|fait|"
+    r"était|avait|sera|aurait)\b)",
+    re.IGNORECASE,
+)
+# Hallucinated grave/circumflex on interjections ("Àh ok" -> "Ah ok").
+_INTERJECTION_ACCENT_RE = re.compile(
+    r"(?<!\w)([ÀÂàâ])h(?!\w)|(?<!\w)([Ôô])h(?!\w)"
+)
+# Fused leading symbol-junk prefix glued directly onto a letter ("-_et" -> "et").
+_FUSED_NOISE_PREFIX_RE = re.compile(
+    r"^[-_~=]{{2,}}(?=[{}])".format(_FRENCH_LETTER_CLASS)
+)
+# Unambiguous digit-for-letter substitutions inside common French chat words
+# (zero-ambiguity table: never touches coordinates, times or ESO item codes).
+_FRENCH_DIGIT_CONFUSIONS = {
+    "b0njour": "bonjour",
+    "b0nsoir": "bonsoir",
+    "d0njon": "donjon",
+    "p0ur": "pour",
+    "v0us": "vous",
+    "n0us": "nous",
+    "t0ut": "tout",
+    "m0i": "moi",
+    "t0i": "toi",
+    "s0ir": "soir",
+    "c'e5t": "c'est",
+    "c’e5t": "c’est",
+    "pa5": "pas",
+    "plu5": "plus",
+    "mai5": "mais",
+    "dan5": "dans",
+    "trè5": "très",
+    "5alut": "salut",
+    "5vp": "svp",
+    "merc1": "merci",
+    "r1en": "rien",
+    "b1en": "bien",
+    "qu1": "qui",
+    "ou1": "oui",
+    "v1ens": "viens",
+}
+_FRENCH_DIGIT_WORD_RE = re.compile(
+    r"(?<!\w)("
+    + "|".join(re.escape(k) for k in sorted(_FRENCH_DIGIT_CONFUSIONS, key=len, reverse=True))
+    + r")(?!\w)",
+    re.IGNORECASE,
+)
+
+
+def _match_case(template: str, replacement: str) -> str:
+    """Apply *template*'s capitalisation style (UPPER, Title, lower) to *replacement*."""
+    letters = [ch for ch in template if ch.isalpha()]
+    if letters and all(ch.isupper() for ch in letters):
+        return replacement.upper()
+    if template and template[0].isupper():
+        return replacement[0].upper() + replacement[1:]
+    return replacement
+
+
+def _normalise_say_label(label: str) -> str:
+    """Normalise OCR-misread 'says'/'dit' verbs and bracket spacing in *label*."""
+    match = _SAY_LABEL_VERB_RE.match(label)
+    if not match:
+        return label
+    head, bracket, verb, tail = match.groups()
+    lowered = verb.casefold()
+    if lowered in ("says", "dit"):
+        # Clean verb already; only fix missing space after closing bracket.
+        if bracket and not re.search(r"[\]\)\}\|]\s+", label):
+            return "{}{} {}{}".format(head, bracket, verb, tail)
+        return label
+    canonical = "dit" if lowered.startswith("d") else "says"
+    if bracket:
+        return "{}{} {}{}".format(head, bracket, canonical, tail)
+    # No closing bracket: keep a single space between name and verb.
+    return "{} {}{}".format(head.rstrip(), canonical, tail)
+
+
+def _normalise_say_body(body: str) -> str:
+    """Deterministic ESO font & French diacritic clean-up for a message body."""
+    if not body:
+        return body
+    out = _FUSED_NOISE_PREFIX_RE.sub("", body)
+
+    def _pipe_to_bang(match):
+        raw = match.group(0)
+        return raw[:-1] + "!"
+
+    out = _PIPE_BANG_RE.sub(_pipe_to_bang, out)
+    out = _PIPE_ELISION_RE.sub(r"l\1", out)
+    out = _ELISION_MARK_RE.sub(r"\1'", out)
+    out = _ELISION_SPACE_RE.sub(
+        lambda m: "{}{}".format(
+            m.group(1),
+            m.group(2) if m.group(2) in ("'", "’") else "'",
+        ),
+        out,
+    )
+    out = _IL_OCR_RE.sub(
+        lambda m: "IL" if m.group(0)[-1].isupper() else "Il", out
+    )
+
+    def _fix_interjection(match):
+        if match.group(1):
+            return ("A" if match.group(1).isupper() else "a") + "h"
+        return ("O" if match.group(2).isupper() else "o") + "h"
+
+    out = _INTERJECTION_ACCENT_RE.sub(_fix_interjection, out)
+    out = _FRENCH_DIGIT_WORD_RE.sub(
+        lambda m: _match_case(
+            m.group(0), _FRENCH_DIGIT_CONFUSIONS[m.group(0).casefold()]
+        ),
+        out,
+    )
+    return out
+
+
+def normalise_say_ocr_line(line: str) -> str:
+    """Apply deterministic ESO 'Say' post-OCR normalisation to one line (v2.01).
+
+    Normalises Unicode to NFC, cleans OCR-misread 'says'/'dit' sender-label
+    boundaries without touching sender names or brackets, and fixes common
+    ESO font confusions in the message body (e.g. 'bonjour |' -> 'bonjour !',
+    "C' est" -> "C'est", 'Àh' -> 'Ah', 'b0njour' -> 'bonjour').
+    """
+    if not isinstance(line, str) or not line:
+        return ""
+    nfc = unicodedata.normalize("NFC", line)
+    label, body = _poc.split_sender_label(nfc)
+    if label:
+        return _normalise_say_label(label) + _normalise_say_body(body)
+    return _normalise_say_body(nfc)
+
+
+def normalise_say_ocr_text(text: str) -> str:
+    """Apply deterministic ESO 'Say' post-OCR normalisation to every line."""
+    if not isinstance(text, str) or not text:
+        return ""
+    return "\n".join(normalise_say_ocr_line(line) for line in text.splitlines())
+
 
 def _is_symbol_noise(line):
     stripped = "".join(line.split())
@@ -434,20 +608,23 @@ def _is_symbol_noise(line):
 
 
 def tidy_reading(text):
-    """Drop lines that are clearly image noise; keep everything else as read.
+    """Drop lines that are clearly image noise and normalise obvious OCR slips.
 
     A line of symbols with no letter or digit ("+", "|") is noise, unless
     it is only sentence punctuation such as a wrapped "?". Above the first
     line that starts with a sender label such as "[Name] says:", a line
     without two letters in a row ("+ y") is noise too: busy backgrounds
-    above a message leave fragments like these. Nothing is rewritten:
-    words, accents, names and line breaks stay exactly as Tesseract read
-    them.
+    above a message leave fragments like these. Kept lines pass through
+    deterministic post-OCR normalisation (v2.01: NFC diacritics, 'says'/'dit'
+    boundary cleanup, and unmistakable ESO font confusions); valid words,
+    accents, names and line breaks stay intact.
     """
     if not isinstance(text, str):
         return ""
     lines = [line.rstrip() for line in text.splitlines()]
-    return "\n".join(lines[index] for index in _tidy_kept(lines))
+    return "\n".join(
+        normalise_say_ocr_line(lines[index]) for index in _tidy_kept(lines)
+    )
 
 
 def _tidy_kept(lines):
@@ -478,7 +655,7 @@ def _tidy_with_confidences(reading):
     kept = _tidy_kept(lines)
     confs = tuple(getattr(reading, "line_confs", None) or ())
     aligned = bool(confs) and len(confs) == len(lines)
-    return ("\n".join(lines[index] for index in kept),
+    return ("\n".join(normalise_say_ocr_line(lines[index]) for index in kept),
             tuple(confs[index] for index in kept) if aligned else ())
 
 
