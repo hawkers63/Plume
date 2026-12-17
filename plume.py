@@ -128,7 +128,7 @@ except Exception:  # pragma: no cover
 # ===========================================================================
 
 APP_NAME = "Plume"
-APP_VERSION = "2.01"
+APP_VERSION = "2.02"
 APP_TITLE = "Plume \u2014 French \u2194 English conversation helper"
 # Ensure this release metadata aligns with COPYRIGHT and LICENSE.
 APP_COPYRIGHT = (
@@ -463,6 +463,10 @@ CHAT_CHANNELS = (
     ("say", "Say", None),
     ("zone", "Zone", None),
     ("links", "Gold links", (57, 3)),
+    # v2.02: ESO's default group chat is light blue (about 209 degrees). No
+    # local crop of coloured group text exists yet, so this window is
+    # provisional and opt-in; /frzone shares zone's pale text (no window).
+    ("group", "Group", (209, 5)),
 )
 DEFAULT_CHAT_CHANNELS = ("say", "zone")
 # Watch's quality gate judges a message body (sender and channel label
@@ -870,6 +874,9 @@ def _chat_message_records(text: str, line_confs=None) -> list:
 ChatLabel = namedtuple("ChatLabel", "sender channel raw")
 
 _CHAT_CHANNEL_ALIASES = (
+    # v2.02: /frzone, "frzone" or "Zone - French" (before plain zone).
+    (re.compile(r"^(?:fr[z27]?[o0]n[ce]{1,2}|[z27sil]?[o0]n[ce]{1,2}\s*[-\u2013\u2014]\s*fr\w{0,9})$",
+                re.IGNORECASE), "frzone"),
     (re.compile(r"^[z27sil]?[o0]n[ce]{1,2}$", re.IGNORECASE), "zone"),
     (re.compile(r"^(?:groupe?|party)$", re.IGNORECASE), "group"),
     (re.compile(r"^guilde?\s*\d?$", re.IGNORECASE), "guild"),
@@ -882,14 +889,22 @@ _CHAT_CHANNEL_ALIASES = (
 _CHAT_LABEL_PARTS_RE = re.compile(
     r"^\s*(?:[\[\(\{\|]?\s*([^\n\[\]\(\)\{\}\|]{1,48}?)\s*[\]\)\}\|]\s*"
     r"|[\[\(\{\|]?\s*([^\n\[\]\(\)\{\}\|]{1,48}?)\s+)"
-    r"([A-Za-z0-9]{2,8}(?:\s*\d)?)\s*[:;.,]?\s*$"
+    r"([A-Za-z0-9]{2,8}(?:\s*\d|\s*[-\u2013\u2014]\s*[A-Za-z\u00e7\u00c7]{2,10})?)\s*[:;.,]?\s*$"
 )
 _CHANNEL_BANNER_HEADERS = {
     name: "French {} chat \u2014 reply copied to clipboard".format(name)
     for name in ("zone", "group", "guild", "officer", "yell")
 }  # "say" keeps the generic heading
+_CHANNEL_BANNER_HEADERS["frzone"] = (
+    "French zone chat \u2014 reply copied to clipboard")
+# v2.02: spoken name of each channel in the banner caption.
+_CHANNEL_DISPLAY_NAMES = {"frzone": "French zone"}
 # Say and yell get no extra guidance: they are local, one-to-one talk.
 _CHANNEL_PROMPT_GUIDANCE = {
+    "frzone": (
+        "Channel context: French-language Zone chat (/frzone). Keep replies "
+        "warm and welcoming, and clear enough for strangers reading a busy "
+        "channel."),
     "zone": (
         "Channel context: public Zone chat. Keep replies warm and welcoming, "
         "and clear enough for strangers reading a busy channel."),
@@ -921,7 +936,7 @@ def _channel_from_token(token: str) -> str:
 def parse_chat_label(label) -> ChatLabel:
     """(sender, channel, raw) for a label such as "[Name] zone: ".
 
-    channel is "zone", "group", "guild", "officer", "say" or "yell" (OCR
+    channel is "zone", "frzone", "group", "guild", "officer", "say" or "yell" (OCR
     misreads such as "7onc" included), or "" when unknown. Never raises.
     """
     if not isinstance(label, str) or not label.strip():
@@ -950,7 +965,7 @@ def chat_channel_of(text) -> str:
     return parse_chat_label(_split_one_sender_label(first)[0]).channel
 
 
-_ZONE_ADDRESS_CHANNELS = frozenset({"zone", "group", "guild", "officer"})
+_ZONE_ADDRESS_CHANNELS = frozenset({"zone", "frzone", "group", "guild", "officer"})
 _VALID_CHAT_SENDER_RE = re.compile(
     r"^[A-Za-z0-9][A-Za-z0-9._'-]{1,31}(?: [A-Za-z0-9._'-]{1,20})?$"
 )
@@ -1220,8 +1235,9 @@ def format_banner_incoming_caption(channel: str = "", sender: str = "") -> str:
         if clean_sender:
             return "Say chat \u2014 {} said:".format(clean_sender)
         return "Say chat \u2014 They said:"
-    if chan in ("zone", "group", "guild", "officer", "yell") and clean_sender:
-        return "{} \u2014 {} said:".format(chan.capitalize(), clean_sender)
+    if chan in ("zone", "frzone", "group", "guild", "officer", "yell") and clean_sender:
+        name = _CHANNEL_DISPLAY_NAMES.get(chan, chan.capitalize())
+        return "{} \u2014 {} said:".format(name, clean_sender)
     if clean_sender:
         return "{} said:".format(clean_sender)
     return "They said:"
@@ -1376,11 +1392,14 @@ _FALLBACK_LABEL_RES = (
         r"(?:says?|dit|whispers|chuchote|yells|crie)\b\s*[:;.,]?\s*",
         re.IGNORECASE,
     ),
-    # v1.91/v2.01: "[Name] zone: ", "[Name] savs: ", "[Name] d1t: " (colon required).
+    # v1.91/v2.01/v2.02: "[Name] zone: ", "[Name] frzone: ", "[Name] zone - French: ",
+    # "[Name] savs: ", "[Name] d1t: " (colon required).
     re.compile(
         r"^\s*(?:[\[\(\{\|][^\n\[\]\(\)\{\}\|]{1,48}?[\]\)\}\|]?|"
         r"[^\n\[\]\(\)\{\}\|]{1,48}?[\]\)\}\|])\s*"
-        r"(?:[z27sil]?[o0]n[ce]{1,2}|groupe?|party|guilde?\s*\d?|"
+        r"(?:fr[z27]?[o0]n[ce]{1,2}|"
+        r"[z27sil]?[o0]n[ce]{1,2}\s*[-\u2013\u2014]\s*fr\w{0,9}|"
+        r"[z27sil]?[o0]n[ce]{1,2}|groupe?|party|guilde?\s*\d?|"
         r"officer\s*\d?|officier\s*\d?|[s5]a[yv][s5]?|d[i1l]t)\s*[:;.,]\s*",
         re.IGNORECASE,
     ),
@@ -11018,8 +11037,9 @@ if GUI_AVAILABLE:
             row += 1
             ctk.CTkLabel(
                 body,
-                text="Say and zone text is white, so it is always read. Gold "
-                     "links adds gold link text; similar scenery can leak in.",
+                text="Say, zone and French zone text is pale, so it is always read. "
+                     "Gold links and Group add their own colours; similar "
+                     "scenery can leak in.",
                 text_color="gray60", wraplength=460, justify="left", anchor="w",
             ).grid(row=row, column=0, sticky="w", padx=16, pady=(0, 4))
             row += 1

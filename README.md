@@ -484,8 +484,9 @@ source.
   Watch drops OCR fragments and garbled lines (too short, symbols, mixed
   scripts, low Tesseract confidence, chat-window text, adverts) and needs
   real French evidence, not a lone "le" or a stray accent. **Chat colours
-  read** in Settings: say and zone text is white and always read; **Gold
-  links** optionally adds gold link text. **Debug: log Watch decisions**
+  read** in Settings: say, zone and French zone (`/frzone`, v2.02) text is pale and always
+  read; **Gold links** optionally adds gold link text and **Group** (v2.02,
+  provisional) light-blue group text. **Debug: log Watch decisions**
   (off by default) keeps a local `plume_watch_debug.log` beside the config
   file; it can contain chat text, so do not share it.
 - **Quick-reply banner (v1.88):** hover to pause the countdown (it resumes

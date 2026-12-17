@@ -12,6 +12,28 @@ This file was started on 22 November 2026 from the git commit subjects on
 
 ## [Unreleased]
 
+## [2.02] - 2026-12-17
+
+### Added
+- `/frzone` channel recognition: `[Name] frzone:`, `[Name] zone - French:` and
+  `[Zone - French] [Name]:` labels (with OCR misreads) parse as the new
+  `frzone` channel in `tools/ocr_poc.py` and `plume.py` in lockstep, so
+  `plume_ocr.py` normalisation, Watch and the banner handle them too.
+- `QuickReplyBanner` framing for `/frzone` ("French zone chat" heading and
+  "French zone \u2014 Name said:" caption), French-zone prompt guidance, and
+  the opt-in copy-time `@Name` addressing now covers `/frzone` like `/zone`
+  (clipboard only; 350-character cap kept).
+- Opt-in **Group** chat colour in Settings: a narrow light-blue hue window
+  (209 degrees, tolerance 5). Provisional: no local crop of coloured group
+  text existed to measure it. /say, /zone and /frzone text stays pale and is
+  always read, so they need no window.
+- `tests/test_v202_chat_colours_and_channels.py` (21 tests), including a guard
+  that locks all 12 `WATCH_GATE_*` constants.
+
+### Changed
+- `APP_VERSION` is `2.02`. `DEFAULT_CONFIG` and `plume_config.example.json`
+  are unchanged; the v2.01 dark-outline halo filter is untouched.
+
 ## [2.01] - 2026-12-17
 
 - **ESO ‘Say’ chat OCR accuracy pass:** refined `colour_key()` in `tools/ocr_poc.py` with fast dark-outline halo filtering (`KEY_OUTLINE_DARK_VALUE = 115`, `KEY_OUTLINE_REACH_PX = 5` via `BoxBlur(5) > 0`, pixel-identical to `MaxFilter(11)` and ~30× faster), suppressing bright pale 3D scenery shining through ESO's semi-transparent chat box while keeping white ‘Say’ text strokes, zone text, and coloured hue windows intact. Added deterministic post-OCR normalisation in `plume_ocr.py` (`normalise_say_ocr_line`, `normalise_say_ocr_text`) covering Unicode NFC diacritics, `says`/`dit` sender-label boundary cleanup (including missing space after `]` and OCR-misread `savs`/`5ays`/`say5`/`d1t`/`dlt` verbs in both `tools/ocr_poc.py` and `plume.py`), trailing exclamation-mark `|` → `!` fixes, broken French elision apostrophes (`C' est` → `C'est`, `|'aide` → `l'aide`), hallucinated interjection accents (`Àh` → `Ah`), and unambiguous digit-for-letter slips (`b0njour`, `c'e5t`, `merc1`). All `WATCH_GATE_*` thresholds and the French-evidence rule remain untouched.

@@ -626,7 +626,10 @@ _SAY_OCR_VERB = r"(?:[s5]a[yv][s5]?|d[i1l]t)"
 # it; the name may hold a misread colon ("[Aaa: Bbb]"). The colon after the
 # channel word is required, though it may be read as ";", "." or ",".
 _CHANNEL_NAME = r"[^\n\[\]\(\)\{\}\|]{1,48}?"
-_CHANNEL = (r"(?:[z27sil]?[o0]n[ce]{1,2}|groupe?|party|guilde?\s*\d?|"
+# v2.02: "/frzone" reads as "[Name] frzone:" or "[Name] zone - French:".
+_FRZONE = (r"fr[z27]?[o0]n[ce]{1,2}|"
+           r"[z27sil]?[o0]n[ce]{1,2}\s*[-\u2013\u2014]\s*fr\w{0,9}")
+_CHANNEL = (r"(?:" + _FRZONE + r"|[z27sil]?[o0]n[ce]{1,2}|groupe?|party|guilde?\s*\d?|"
             r"officer\s*\d?|officier\s*\d?)")
 _LABELS = (
     # "[Name] says: ", tolerant of a misread or missing bracket or colon.
