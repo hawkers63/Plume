@@ -129,7 +129,7 @@ except Exception:  # pragma: no cover
 # ===========================================================================
 
 APP_NAME = "Plume"
-APP_VERSION = "2.04"
+APP_VERSION = "2.07"
 APP_TITLE = "Plume \u2014 French \u2194 English conversation helper"
 # Ensure this release metadata aligns with COPYRIGHT and LICENSE.
 APP_COPYRIGHT = (
@@ -3022,6 +3022,7 @@ _RETRY_REASON_TEXT = {
     "http_5xx": "server error",
     "network": "connection dropped",
     "timeout": "no response in time",
+    "stream_busy": "temporary service error",
 }
 
 
@@ -5317,8 +5318,11 @@ DIFF_STYLES = ("unified", "inline", "both")
 DIFF_MENU_PLACEHOLDER = "Export diff"  # the arrow marks it as a menu
 DIFF_MENU_SAVE = "Save as Markdown\u2026"
 DIFF_MENU_COPY_HTML = "Copy as HTML"
+DIFF_MENU_COPY_MD = "Copy as Markdown"
 COPIED_HTML_STATUS = "Copied as HTML."
 COPIED_PLAIN_STATUS = "Copied as plain text."
+COPIED_MD_STATUS = "Markdown copied."
+CLIPBOARD_BUSY_STATUS = "Clipboard busy. Please try again."
 _DIFF_CROSS_LANGUAGE_NOTE = (
     "Textual comparison across languages; not an assessment of "
     "translation accuracy. Line endings are normalised for display; a "
@@ -6861,7 +6865,7 @@ def tone_resolution_advisory(resolution) -> str:
     return " ".join(parts)
 
 
-def build_tone_instruction(tones) -> str:
+def build_tone_instruction(tones, *, for_chat=False) -> str:
     """Background-only register clause, or "" when no tones are set."""
     tones = validate_tones(tones)
     if not tones:
@@ -6876,7 +6880,8 @@ def build_tone_instruction(tones) -> str:
         extra += "{} + {}: {}. ".format(
             first, second, TONE_SOFT_TENSIONS[frozenset({first, second})])
     extra += " ".join(TONE_BOUNDARIES[t] for t in tones) + " "
-    if len(tones) > 1:
+    # Leave the number of replies to each chat schema (v2.05).
+    if len(tones) > 1 and not for_chat:
         extra += ("Blend the tones the same way in the main translation and "
                   "in every alternative. ")
     return (
@@ -6891,8 +6896,13 @@ def build_tone_instruction(tones) -> str:
         "Do not introduce reassurance, gratitude, apologies, availability "
         "or agreement that the source does not express. Source slang is "
         "content to translate faithfully, not permission to invent "
-        "further slang. Apply these constraints to the main translation "
-        "and all five alternatives."
+        "further slang. "
+        + (
+            "Apply these constraints to each requested message."
+            if for_chat
+            else "Apply these constraints to the main translation "
+            "and all five alternatives."
+        )
     )
 
 
@@ -7606,7 +7616,9 @@ def build_reply_prompt(config_snapshot, tone=DEFAULT_REPLY_TONE) -> str:
             n=REPLY_COUNT, limit=ESO_CHAT_MAX_CHARS, tone=tone.lower(),
             guide=REPLY_TONE_GUIDES[tone], form=formality, var=variant)
     ]
-    background = build_tone_instruction(config_snapshot.get("tones"))
+    background = build_tone_instruction(
+        config_snapshot.get("tones"), for_chat=True,
+    )
     if background:
         parts.append(background + "\n")
     profile = build_writing_profile_instruction(config_snapshot.get("writing"))
@@ -8277,7 +8289,9 @@ def build_quick_reply_prompt(config_snapshot, tone=DEFAULT_REPLY_TONE,
             limit=ESO_CHAT_MAX_CHARS, tone=tone.lower(), styles=styles,
             gloss=GLOSS_MAX_ITEMS, form=formality, var=variant)
     ]
-    background = build_tone_instruction(config_snapshot.get("tones"))
+    background = build_tone_instruction(
+        config_snapshot.get("tones"), for_chat=True,
+    )
     if background:
         parts.append(background + "\n")
     profile = build_writing_profile_instruction(config_snapshot.get("writing"))
@@ -8462,7 +8476,9 @@ def build_quick_compose_prompt(config_snapshot, tone=DEFAULT_REPLY_TONE,
             limit=ESO_CHAT_MAX_CHARS, tone=tone.lower(),
             form=formality, var=variant)
     ]
-    background = build_tone_instruction(config_snapshot.get("tones"))
+    background = build_tone_instruction(
+        config_snapshot.get("tones"), for_chat=True,
+    )
     if background:
         parts.append(background + "\n")
     profile = build_writing_profile_instruction(config_snapshot.get("writing"))
@@ -9245,8 +9261,11 @@ def _http_post_stream_core(
         emitted_any = False
         collected = []
         total_bytes = 0
+        # Never carry a server hint across attempts (v2.07).
+        stream_headers = {}
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:
+                stream_headers = getattr(response, "headers", None) or {}
                 def _bounded_lines():
                     nonlocal total_bytes
                     while True:
@@ -9278,8 +9297,19 @@ def _http_post_stream_core(
             if cancelled():
                 raise BackendError("The request was cancelled.")
             return "".join(collected).strip()
-        except BackendError:
-            raise
+        except BackendError as exc:
+            # The response is closed. Never splice two generations (v2.07).
+            if (
+                emitted_any or attempt + 1 >= attempts
+                or not getattr(exc, "transient", False)
+                or _server_forbids_retry(stream_headers)
+            ):
+                raise
+            wait_or_give_up(
+                attempt, stream_headers.get("Retry-After"),
+                "stream_busy", stream_headers.get("retry-after-ms"),
+            )
+            continue
         except urllib.error.HTTPError as exc:
             retry_after = retry_after_ms = None
             try:
@@ -11984,6 +12014,22 @@ if GUI_AVAILABLE:
                 self.glossary_box.get("1.0", "end")
             )
             payload = export_portable_profile(snapshot)
+            # Edit the export copy only; local starters stay intact (v2.06).
+            settings = payload["settings"]
+            styles = settings.get("user_writing_presets", [])
+            if any(style.get("starter_text") for style in styles):
+                include = messagebox.askyesnocancel(
+                    "Export profile",
+                    "Include saved starter text in this file?\n"
+                    "Choose No to keep the styles without their text.",
+                    default="no", parent=self,
+                )
+                if include is None:
+                    return
+                if not include:
+                    settings["user_writing_presets"] = [
+                        dict(style, starter_text="") for style in styles
+                    ]
             try:
                 write_json_atomic(path, payload)
             except OSError:
@@ -14033,12 +14079,18 @@ if GUI_AVAILABLE:
         """
 
         HINT = "Enter: translate to French  \u00b7  Esc: cancel"
+        ZONE_STARTERS = (
+            ("Ask for details", "Could you tell me more, please?"),
+            ("Still looking?", "Are you still looking for someone?"),
+            ("Thanks", "Thanks for letting me know!"),
+        )
 
         def __init__(self, master, *, corner=DEFAULT_BANNER_CORNER, anchor=None,
                      on_submit=None, on_cancel=None, context_text="",
                      initial_tone=DEFAULT_REPLY_TONE,
                      sender_label="", initial_address_sender=False,
-                     initial_lowercase=False, initial_emoticon=""):
+                     initial_lowercase=False, initial_emoticon="",
+                     channel=""):
             super().__init__(master)
             self.tone = coerce_reply_tone(initial_tone)  # session only (v1.92)
             self._sender_label = sanitise_chat_sender(sender_label)
@@ -14155,6 +14207,21 @@ if GUI_AVAILABLE:
                 outer, text=self.HINT, bg=bg, fg=muted,
                 font=("Segoe UI", 8), anchor="w")
             self.status.pack(fill="x", pady=(3, 0))
+            self.starter_buttons = []
+            # Only an explicit Reply action in zone/frzone carries a channel (v2.05).
+            if channel in ("zone", "frzone"):
+                bar = tk.Frame(outer, bg=bg)
+                bar.pack(fill="x", pady=(4, 0))
+                for label, draft in self.ZONE_STARTERS:
+                    btn = tk.Button(
+                        bar, text=label, takefocus=0, bg=field, fg=fg,
+                        activebackground=field, activeforeground=accent,
+                        relief="flat", bd=0, padx=6, pady=1,
+                        font=("Segoe UI", 8), cursor="hand2",
+                        command=lambda text=draft: self._seed_reply(text),
+                    )
+                    btn.pack(side="left", padx=(0, 5))
+                    self.starter_buttons.append(btn)
             self.entry.bind("<Return>", self._submit)
             self.entry.bind("<KP_Enter>", self._submit)
             self.entry.bind("<Escape>", self._escape)
@@ -14174,6 +14241,14 @@ if GUI_AVAILABLE:
             self.update_idletasks()
             set_foreground_window(top_level_hwnd(self.winfo_id()))
             self.entry.focus_force()
+
+        def _seed_reply(self, text):
+            """Fill an empty draft without submitting it (v2.05)."""
+            if self._closed or self._busy:
+                return
+            if not self.entry.get() and self._within_limit(text):
+                self.entry.insert(0, text)
+            self.entry.focus_set()
 
         def cycle_tone(self):
             """Next reply tone for this bar only; the saved tone is untouched."""
@@ -14591,11 +14666,16 @@ if GUI_AVAILABLE:
                                    "bold" if chosen else "normal"),
                              anchor="w", justify="left", wraplength=wrap),
                 ]
-                if chosen and choice.get("english"):
+                # Preview the meaning before the user switches replies (v2.05).
+                meaning = choice.get("english")
+                if meaning:
+                    if not chosen:
+                        meaning = banner_choice_preview(meaning)
                     labels.append(tk.Label(
-                        text_box, text=choice["english"], bg=row_bg,
-                        fg=p["muted"], font=("Segoe UI", 9), anchor="w",
-                        justify="left", wraplength=wrap))
+                        text_box, text=meaning, bg=row_bg, fg=p["muted"],
+                        font=("Segoe UI", 9), anchor="w", justify="left",
+                        wraplength=wrap,
+                    ))
                 for label in labels:
                     label.pack(fill="x")
                 if clickable:
@@ -15638,7 +15718,10 @@ if GUI_AVAILABLE:
             # button's place; the row has no width to spare for a new button.
             self.export_diff_var = ctk.StringVar(value=DIFF_MENU_PLACEHOLDER)
             self.export_diff_btn = ctk.CTkOptionMenu(
-                favourite_row, values=[DIFF_MENU_SAVE, DIFF_MENU_COPY_HTML],
+                favourite_row,
+                values=[
+                    DIFF_MENU_SAVE, DIFF_MENU_COPY_HTML, DIFF_MENU_COPY_MD,
+                ],
                 variable=self.export_diff_var, width=96, dynamic_resizing=False,
                 command=self._on_diff_menu, fg_color="gray30",
                 button_color="gray30", button_hover_color="gray25",
@@ -16434,20 +16517,25 @@ if GUI_AVAILABLE:
 
             *slot* is the index of the menu the user just changed (each
             menu's command lambda captures its own index). That slot is
-            moved to the end of the list before validate_tones resolves
-            conflicts, so the choice the user just made always wins,
-            regardless of which slot it happens to sit in — not whichever
-            slot happens to be rightmost, which was the previous, purely
-            positional "later wins" behaviour. Resolved tones then compact
-            left as before; a preset apply (slot=None) just re-validates
-            in existing order with nothing to prioritise.
+            moved to the end of the priority list before conflict resolution
+            so the choice the user just made always wins, then visible slot
+            order is restored before computing soft tensions (v2.05) so an
+            edit to the primary tone cannot accidentally demote it to the
+            subtle accent.
             """
             values = [var.get() for var in self.tone_vars]
+            priority = values.copy()
             if slot is not None:
-                changed = values.pop(slot)
-                values.append(changed)
-            report = resolve_tones_with_report(values)
-            resolved = list(report.tones)
+                priority.append(priority.pop(slot))
+            report = resolve_tones_with_report(priority)
+            resolved = [
+                tone for tone in dict.fromkeys(values)
+                if tone in report.tones
+            ]
+            report = report._replace(
+                tones=resolved.copy(),
+                tensions=resolve_tones_with_report(resolved).tensions,
+            )
             present = {value for value in values if value != TONE_NONE}
             removed = present - set(resolved)
             resolved += [TONE_NONE] * (MAX_TONES - len(resolved))
@@ -17767,7 +17855,7 @@ if GUI_AVAILABLE:
             )
             try:
                 self._compose_bar = QuickComposeBar(
-                    self, context_text=strip,
+                    self, context_text=strip, channel=ctx_channel,
                     initial_tone=self.config_data.get("reply_tone"),
                     sender_label=ctx_sender,
                     initial_address_sender=bool(
@@ -20564,12 +20652,13 @@ if GUI_AVAILABLE:
             self._copy_rich(format_plain_text_to_html(text), text)
 
         def _copy_rich(self, fragment, plain_text):
-            """HTML with a plain-text fallback, then say which went (v1.95)."""
+            """HTML with a plain-text fallback, then say which went (v1.95/v2.06)."""
             if copy_html_to_windows_clipboard(fragment, plain_text, self.winfo_id()):
                 self._refresh_status(state=COPIED_HTML_STATUS)
-            else:
-                self._copy(plain_text)
+            elif self._copy(plain_text):
                 self._refresh_status(state=COPIED_PLAIN_STATUS)
+            else:
+                self._refresh_status(state=CLIPBOARD_BUSY_STATUS)
 
         def _on_diff_menu(self, choice):
             """Export diff menu: run the chosen action, then show the label
@@ -20579,6 +20668,18 @@ if GUI_AVAILABLE:
                 self._export_current_diff()
             elif choice == DIFF_MENU_COPY_HTML:
                 self._copy_current_diff_as_html()
+            elif choice == DIFF_MENU_COPY_MD:
+                # Use the accepted result even after further edits (v2.06).
+                if not self._current_main or self._current_result is None:
+                    return
+                body = export_comparison_markdown(
+                    self._result_source_text, self._current_main,
+                    getattr(self, "_pre_correction_text", ""),
+                )
+                state = CLIPBOARD_BUSY_STATUS
+                if self._copy(body):
+                    state = COPIED_MD_STATUS
+                self._refresh_status(state=state)
 
         def _copy_current_diff_as_html(self):
             """Copy diff as HTML (v1.95): the Export diff content, formatted

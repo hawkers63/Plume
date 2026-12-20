@@ -550,7 +550,11 @@ class TestProofreadingStateWiring(unittest.TestCase):
 class TestLayoutWiring(unittest.TestCase):
     def test_export_diff_is_a_fixed_width_menu(self):
         row = SRC.split("self.export_diff_btn = ctk.CTkOptionMenu(", 1)[1][:500]
-        self.assertIn("values=[DIFF_MENU_SAVE, DIFF_MENU_COPY_HTML]", row)
+        actions = row.split("values=[", 1)[1].split("]", 1)[0]
+        self.assertEqual(
+            [item.strip() for item in actions.split(",") if item.strip()],
+            ["DIFF_MENU_SAVE", "DIFF_MENU_COPY_HTML", "DIFF_MENU_COPY_MD"],
+        )
         self.assertIn("dynamic_resizing=False", row)
         width = int(row.split("width=", 1)[1].split(",", 1)[0])
         self.assertLessEqual(width, 99)  # the row had 14 px spare at 1000 px
@@ -566,7 +570,7 @@ class TestLayoutWiring(unittest.TestCase):
 
 class TestVersion(unittest.TestCase):
     def test_app_version(self):
-        self.assertEqual(plume.APP_VERSION, "2.04")
+        self.assertEqual(plume.APP_VERSION, "2.07")
 
 
 if __name__ == "__main__":

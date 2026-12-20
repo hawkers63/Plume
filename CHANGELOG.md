@@ -12,6 +12,85 @@ This file was started on 22 November 2026 from the git commit subjects on
 
 ## [Unreleased]
 
+## [2.07] - 2026-12-20
+
+### Added
+- **Pre-text transient stream-event retry (`_http_post_stream_core`):**
+  transient in-stream `BackendError` events arriving inside an HTTP 200 SSE
+  stream before any text has been emitted (already tagged `_transient` by
+  `iter_anthropic_sse` and `iter_gemini_sse`) now retry through the existing
+  retry waiter with reason `"stream_busy"` (`"temporary service error"`),
+  honouring `x-should-retry: false`, `retry-after-ms`, and `Retry-After`
+  without carrying response headers across attempts. Post-text stream errors
+  never retry (preventing spliced replies), and non-transient / Ollama model
+  errors remain terminal.
+- `tests/test_v207_stream_event_retry.py` (10 deterministic offline tests)
+  covering Claude and Gemini pre-text retries, post-text no-retry, terminal
+  non-transient/Ollama errors, `x-should-retry: false` veto, per-attempt
+  header isolation, `.transient` preservation on exhaustion, status
+  formatting, `APP_VERSION == "2.07"`, and the 12-constant `WATCH_GATE_*`
+  freeze guard.
+
+### Changed
+- Bumped `APP_VERSION` from `"2.06"` to `"2.07"`.
+
+## [2.06] - 2026-12-20
+
+### Added
+- **Copy as Markdown in the Export diff menu:** added `DIFF_MENU_COPY_MD`
+  (`"Copy as Markdown"`) alongside Save as Markdown… and Copy as HTML (retaining
+  the fixed 96 px menu width), copying the exact output of
+  `export_comparison_markdown()` for the accepted source and result (including
+  word-level proofreading diffs when present) with `"Markdown copied."` /
+  `"Clipboard busy. Please try again."` status feedback.
+- **Starter-text export prompt in portable profiles:** `SettingsDialog._export_profile`
+  now asks before including saved `starter_text` from personal writing styles
+  (default **No** blanks starter text on the exported copy only while keeping
+  local starters intact; **Cancel** writes nothing; no prompt appears when no
+  style has starter text).
+- `tests/test_v206_export_diff_and_starter_prompt.py` (10 deterministic offline
+  tests) covering Yes/No/Cancel/no-starter profile export paths, Copy as
+  Markdown parity, busy-clipboard reporting, `APP_VERSION == "2.06"`, and the
+  12-constant `WATCH_GATE_*` freeze guard.
+
+### Changed
+- **Rich-clipboard busy feedback (`PlumeApp._copy_rich`):** when HTML clipboard
+  copy fails and the plain-text fallback also fails, the status bar now reports
+  `"Clipboard busy. Please try again."` instead of `"Copied as plain text."`.
+- Bumped `APP_VERSION` from `"2.05"` to `"2.06"`.
+
+## [2.05] - 2026-12-20
+
+### Added
+- **Unselected English previews on `QuickReplyBanner`:** unselected French
+  reply choices now show a shortened English preview (`banner_choice_preview`)
+  below each card so you can compare meanings before switching replies, while
+  the selected card keeps its full English meaning and automatic copy.
+- **Zone / `/frzone` reply starters on `QuickComposeBar`:** clicking
+  **Reply…** on a `zone` or `frzone` chat banner adds three non-destructive
+  editable starter buttons (**Ask for details**, **Still looking?**,
+  **Thanks**) that fill an empty English draft without submitting or
+  overwriting existing text (`channel` forwarded from
+  `PlumeApp._open_quick_compose`).
+- `tests/test_v205_reply_polish_and_tone_order.py` (18 deterministic offline
+  tests) covering chat-scoped tone instructions, visible tone-slot order
+  preservation, zone/frzone compose starters, unselected banner previews,
+  `APP_VERSION == "2.05"`, and the explicit 12-constant `WATCH_GATE_*` freeze
+  guard.
+
+### Changed
+- **Tone menu slot order (`PlumeApp._on_tone_change`):** editing an earlier
+  tone slot still resolves hard conflicts in favour of the slot you just
+  changed, then restores the visible menu order before evaluating soft
+  tensions so an edit to the primary tone cannot demote it to the subtle
+  accent.
+- **Chat prompt fidelity (`build_tone_instruction`):** added `for_chat=False`;
+  `build_reply_prompt`, `build_quick_reply_prompt`, and
+  `build_quick_compose_prompt` now pass `for_chat=True` so chat prompts use
+  `"Apply these constraints to each requested message."` instead of asking for
+  `"all five alternatives"`. Translation prompts remain unchanged.
+- Bumped `APP_VERSION` from `"2.04"` to `"2.05"`.
+
 ## [2.04] - 2026-12-17
 
 ### Added
