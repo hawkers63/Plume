@@ -566,7 +566,7 @@ class TestLayoutWiring(unittest.TestCase):
 
 class TestVersion(unittest.TestCase):
     def test_app_version(self):
-        self.assertEqual(plume.APP_VERSION, "2.07")
+        self.assertEqual(plume.APP_VERSION, "2.08")
 
 
 if __name__ == "__main__":

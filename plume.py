@@ -129,7 +129,7 @@ except Exception:  # pragma: no cover
 # ===========================================================================
 
 APP_NAME = "Plume"
-APP_VERSION = "2.07"
+APP_VERSION = "2.08"
 APP_TITLE = "Plume \u2014 French \u2194 English conversation helper"
 # Ensure this release metadata aligns with COPYRIGHT and LICENSE.
 APP_COPYRIGHT = (
@@ -5792,54 +5792,339 @@ def history_export_filetypes() -> list:
     return types
 
 
+_DOCX_ISO_TS_RE = re.compile(
+    r"^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?$"
+)
+_DOCX_BODY_RGB = (0x1F, 0x23, 0x28)
+_DOCX_MUTED_RGB = (0x57, 0x60, 0x6A)
+_DOCX_LABEL_RGB = (0x33, 0x41, 0x55)
+
+
+def _docx_study_book_direction(entry: dict) -> str:
+    """Resolve the display direction for a study-book entry (v2.08).
+
+    Prefers an explicit ``direction`` string when present, otherwise derives
+    ``source_language → target_language`` from real History entries, and
+    falls back to ``"Translation"`` if neither is recorded.
+    """
+    explicit = _docx_safe_text(entry.get("direction") or "").strip()
+    if explicit:
+        return explicit
+    src_lang = _docx_safe_text(entry.get("source_language") or "").strip()
+    tgt_lang = _docx_safe_text(entry.get("target_language") or "").strip()
+    if src_lang and tgt_lang:
+        return "{} \u2192 {}".format(src_lang, tgt_lang)
+    return src_lang or tgt_lang or "Translation"
+
+
+def _docx_format_study_timestamp(raw) -> str:
+    """Format an ISO-8601 history timestamp cleanly for study-book print."""
+    cleaned = _docx_safe_text(raw).strip()
+    if not cleaned:
+        return ""
+    match = _DOCX_ISO_TS_RE.match(cleaned)
+    if match:
+        return "{} {}".format(match.group(1), match.group(2))
+    return cleaned
+
+
+def _docx_apply_paragraph_style(
+    paragraph,
+    *,
+    space_before=None,
+    space_after=None,
+    line_spacing=None,
+    left_indent=None,
+    first_line_indent=None,
+    keep_with_next=None,
+    widow_control=True,
+    align=None,
+) -> None:
+    """Apply python-docx paragraph formatting, no-oping safely on stubs."""
+    pfmt = getattr(paragraph, "paragraph_format", None)
+    if pfmt is None:
+        return
+    try:
+        from docx.shared import Pt
+    except Exception:
+        return
+    if space_before is not None:
+        pfmt.space_before = Pt(space_before)
+    if space_after is not None:
+        pfmt.space_after = Pt(space_after)
+    if line_spacing is not None:
+        pfmt.line_spacing = line_spacing
+    if left_indent is not None:
+        pfmt.left_indent = Pt(left_indent)
+    if first_line_indent is not None:
+        pfmt.first_line_indent = Pt(first_line_indent)
+    if keep_with_next is not None:
+        pfmt.keep_with_next = keep_with_next
+    if widow_control is not None:
+        pfmt.widow_control = widow_control
+    if align is not None:
+        paragraph.alignment = align
+
+
+def _docx_set_run_style(
+    run, *, name=None, size_pt=None, rgb=None, bold=None, italic=None
+) -> None:
+    """Apply optional typography to a run, no-oping safely on stubs."""
+    if bold is not None:
+        run.bold = bold
+    if italic is not None:
+        run.italic = italic
+    font = getattr(run, "font", None)
+    if font is None:
+        return
+    try:
+        from docx.shared import Pt, RGBColor
+    except Exception:
+        return
+    if name is not None:
+        font.name = name
+    if size_pt is not None:
+        font.size = Pt(size_pt)
+    if rgb is not None:
+        font.color.rgb = RGBColor(*rgb)
+
+
+def _docx_add_bottom_border(
+    paragraph, *, colour: str = "D0D7DE", sz: str = "4", space: str = "4"
+) -> None:
+    """Attach a subtle OOXML bottom border to *paragraph* (Word & LibreOffice)."""
+    p_elm = getattr(paragraph, "_p", None)
+    if p_elm is None:
+        return
+    try:
+        from docx.oxml import OxmlElement
+        from docx.oxml.ns import qn
+    except Exception:
+        return
+    ppr = p_elm.get_or_add_pPr()
+    p_bdr = OxmlElement("w:pBdr")
+    bottom = OxmlElement("w:bottom")
+    bottom.set(qn("w:val"), "single")
+    bottom.set(qn("w:sz"), str(sz))
+    bottom.set(qn("w:space"), str(space))
+    bottom.set(qn("w:color"), colour)
+    p_bdr.append(bottom)
+    ppr.append(p_bdr)
+
+
+def _docx_add_page_number_field(paragraph) -> None:
+    """Append a right-aligned 'Page X of Y' footer using standard OOXML fields."""
+    p_elm = getattr(paragraph, "_p", None)
+    if p_elm is None:
+        return
+    try:
+        from docx.enum.text import WD_ALIGN_PARAGRAPH
+        from docx.oxml import OxmlElement
+        from docx.oxml.ns import qn
+    except Exception:
+        return
+    _docx_apply_paragraph_style(
+        paragraph, space_before=0, space_after=0, align=WD_ALIGN_PARAGRAPH.RIGHT
+    )
+
+    def _append_field(instr: str) -> None:
+        fld = OxmlElement("w:fldSimple")
+        fld.set(qn("w:instr"), instr)
+        p_elm.append(fld)
+
+    r_page = paragraph.add_run("Page ")
+    _docx_set_run_style(r_page, name="Calibri", size_pt=9, rgb=_DOCX_MUTED_RGB)
+    _append_field("PAGE")
+    r_of = paragraph.add_run(" of ")
+    _docx_set_run_style(r_of, name="Calibri", size_pt=9, rgb=_DOCX_MUTED_RGB)
+    _append_field("NUMPAGES")
+
+
+def _docx_configure_study_book(doc, safe_title: str) -> None:
+    """Configure margins, typography, headers and footers for study books (v2.08)."""
+    core = getattr(doc, "core_properties", None)
+    if core is not None:
+        with contextlib.suppress(Exception):
+            core.title = safe_title
+            core.author = APP_NAME
+
+    try:
+        from docx.enum.text import WD_ALIGN_PARAGRAPH
+        from docx.shared import Cm, Pt, RGBColor
+    except Exception:
+        return
+
+    styles = getattr(doc, "styles", None)
+    if styles is not None:
+        with contextlib.suppress(KeyError, AttributeError):
+            normal = styles["Normal"]
+            normal.font.name = "Calibri"
+            normal.font.size = Pt(10.5)
+            normal.font.color.rgb = RGBColor(*_DOCX_BODY_RGB)
+            normal.paragraph_format.line_spacing = 1.15
+            normal.paragraph_format.space_after = Pt(4)
+            normal.paragraph_format.widow_control = True
+
+    for section in getattr(doc, "sections", ()):
+        section.top_margin = Cm(2.0)
+        section.bottom_margin = Cm(2.0)
+        section.left_margin = Cm(2.2)
+        section.right_margin = Cm(2.2)
+        section.different_first_page_header_footer = True
+
+        header = getattr(section, "header", None)
+        if header is not None and getattr(header, "paragraphs", None):
+            hp = header.paragraphs[0]
+            _docx_apply_paragraph_style(
+                hp, space_before=0, space_after=0, align=WD_ALIGN_PARAGRAPH.RIGHT
+            )
+            hr = hp.add_run(safe_title)
+            _docx_set_run_style(
+                hr, name="Calibri", size_pt=9, rgb=_DOCX_MUTED_RGB, italic=True
+            )
+
+        for footer_attr in ("first_page_footer", "footer"):
+            footer = getattr(section, footer_attr, None)
+            if footer is not None and getattr(footer, "paragraphs", None):
+                _docx_add_page_number_field(footer.paragraphs[0])
+
+
 def export_history_to_docx(
     path: str, entries, *, title: str = "Plume study book"
 ) -> None:
-    """Feature-gated atomic Word (.docx) study-book export for History (v2.00)."""
+    """Feature-gated atomic Word (.docx) study-book export for History (v2.00,
+    layout polished in v2.08 for Microsoft Word and LibreOffice Writer)."""
     if not DOCX_AVAILABLE or _docx is None:
         raise ValueError(_DOCX_EXPORT_MISSING_MESSAGE)
 
     valid_entries = [e for e in (entries or []) if isinstance(e, dict)]
+    safe_title = _docx_safe_text(title).strip() or "Plume study book"
     doc = _docx.Document()
-    doc.add_heading(_docx_safe_text(title) or "Plume study book", level=1)
+    _docx_configure_study_book(doc, safe_title)
+
+    title_heading = doc.add_heading(safe_title, level=1)
+    _docx_apply_paragraph_style(
+        title_heading, space_before=0, space_after=2, keep_with_next=True
+    )
+
     meta = doc.add_paragraph()
+    _docx_apply_paragraph_style(meta, space_before=0, space_after=12)
     count_label = "1 entry" if len(valid_entries) == 1 else "{} entries".format(
         len(valid_entries)
     )
-    meta.add_run(count_label).italic = True
+    meta_run = meta.add_run(count_label)
+    _docx_set_run_style(meta_run, size_pt=10, rgb=_DOCX_MUTED_RGB, italic=True)
+    _docx_add_bottom_border(meta, colour="C9D1D9", sz="6", space="6")
+
+    if not valid_entries:
+        empty_para = doc.add_paragraph()
+        _docx_apply_paragraph_style(empty_para, space_before=6, space_after=4)
+        empty_run = empty_para.add_run("No entries to display.")
+        _docx_set_run_style(empty_run, rgb=_DOCX_MUTED_RGB, italic=True)
 
     for idx, entry in enumerate(valid_entries, start=1):
-        direction = _docx_safe_text(entry.get("direction") or "")
+        direction = _docx_study_book_direction(entry)
         star = "\u2605 " if entry.get("favourite") else ""
-        heading = "{}{}. {}".format(star, idx, direction or "Translation")
-        doc.add_heading(heading, level=2)
+        heading = "{}{}. {}".format(star, idx, direction)
+        entry_heading = doc.add_heading(heading, level=2)
+        _docx_apply_paragraph_style(
+            entry_heading, space_before=14, space_after=3, keep_with_next=True
+        )
+        _docx_add_bottom_border(entry_heading, colour="E2E8F0", sz="4", space="3")
+
+        timestamp = _docx_format_study_timestamp(entry.get("timestamp"))
+        if timestamp:
+            ts_para = doc.add_paragraph()
+            _docx_apply_paragraph_style(
+                ts_para, space_before=0, space_after=3, keep_with_next=True
+            )
+            ts_run = ts_para.add_run(timestamp)
+            _docx_set_run_style(
+                ts_run, size_pt=9, rgb=_DOCX_MUTED_RGB, italic=True
+            )
 
         situation = _docx_safe_text(entry.get("situation") or "").strip()
         if situation:
             sit_para = doc.add_paragraph()
-            sit_para.add_run("Situation: ").bold = True
+            _docx_apply_paragraph_style(
+                sit_para, space_before=0, space_after=3, keep_with_next=True
+            )
+            sit_lbl = sit_para.add_run("Situation: ")
+            _docx_set_run_style(sit_lbl, rgb=_DOCX_LABEL_RGB, bold=True)
             sit_para.add_run(situation)
 
         src_para = doc.add_paragraph()
-        src_para.add_run("Source: ").bold = True
+        _docx_apply_paragraph_style(
+            src_para, space_before=0, space_after=3, keep_with_next=True
+        )
+        src_lbl = src_para.add_run("Source: ")
+        _docx_set_run_style(src_lbl, rgb=_DOCX_LABEL_RGB, bold=True)
         src_para.add_run(_docx_safe_text(entry.get("source_text") or ""))
-
-        main_para = doc.add_paragraph()
-        main_para.add_run("Main translation: ").bold = True
-        main_para.add_run(_docx_safe_text(entry.get("main_translation") or ""))
 
         variations = [
             v for v in (entry.get("variations") or []) if isinstance(v, dict)
         ]
-        for v_idx, var in enumerate(variations, start=1):
-            vp = doc.add_paragraph()
-            trans = _docx_safe_text(var.get("translation") or "")
-            meaning = _docx_safe_text(var.get("english_meaning_check") or "")
-            if meaning:
-                vp.add_run("  {}. {} ".format(v_idx, trans))
-                vp.add_run("\u2014 {}".format(meaning)).italic = True
-            else:
-                vp.add_run("  {}. {}".format(v_idx, trans))
+        raw_notes = entry.get("notes")
+        notes = []
+        if isinstance(raw_notes, list):
+            for note in raw_notes:
+                cleaned_note = _docx_safe_text(note).strip()
+                if cleaned_note:
+                    notes.append(cleaned_note)
+
+        main_para = doc.add_paragraph()
+        _docx_apply_paragraph_style(
+            main_para,
+            space_before=0,
+            space_after=4,
+            keep_with_next=bool(variations or notes),
+        )
+        main_lbl = main_para.add_run("Main translation: ")
+        _docx_set_run_style(main_lbl, rgb=_DOCX_LABEL_RGB, bold=True)
+        main_para.add_run(_docx_safe_text(entry.get("main_translation") or ""))
+
+        if variations:
+            alt_hdr = doc.add_paragraph()
+            _docx_apply_paragraph_style(
+                alt_hdr, space_before=2, space_after=2, keep_with_next=True
+            )
+            alt_lbl = alt_hdr.add_run("Alternatives:")
+            _docx_set_run_style(alt_lbl, rgb=_DOCX_LABEL_RGB, bold=True)
+            for v_idx, var in enumerate(variations, start=1):
+                vp = doc.add_paragraph()
+                _docx_apply_paragraph_style(
+                    vp,
+                    space_before=0,
+                    space_after=2,
+                    left_indent=22,
+                    first_line_indent=-12,
+                )
+                trans = _docx_safe_text(var.get("translation") or "")
+                meaning = _docx_safe_text(var.get("english_meaning_check") or "")
+                if meaning:
+                    vp.add_run("{}. {} ".format(v_idx, trans))
+                    m_run = vp.add_run("\u2014 {}".format(meaning))
+                    _docx_set_run_style(m_run, rgb=_DOCX_MUTED_RGB, italic=True)
+                else:
+                    vp.add_run("{}. {}".format(v_idx, trans))
+
+        if notes:
+            notes_hdr = doc.add_paragraph()
+            _docx_apply_paragraph_style(
+                notes_hdr, space_before=4, space_after=2, keep_with_next=True
+            )
+            notes_lbl = notes_hdr.add_run("Notes:")
+            _docx_set_run_style(notes_lbl, rgb=_DOCX_LABEL_RGB, bold=True)
+            for note_text in notes:
+                np = doc.add_paragraph()
+                _docx_apply_paragraph_style(
+                    np,
+                    space_before=0,
+                    space_after=2,
+                    left_indent=22,
+                    first_line_indent=-10,
+                )
+                np.add_run("\u2022 {}".format(note_text))
 
     directory = os.path.dirname(os.path.abspath(path)) or "."
     os.makedirs(directory, exist_ok=True)

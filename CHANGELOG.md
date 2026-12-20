@@ -12,6 +12,37 @@ This file was started on 22 November 2026 from the git commit subjects on
 
 ## [Unreleased]
 
+## [2.08] - 2026-12-20
+
+### Added
+- **Word (.docx) study-book layout polish (`export_history_to_docx`):**
+  upgraded History study-book exports for clean reading and printing in
+  Microsoft Word and LibreOffice Writer:
+  - balanced page margins (2.0 cm top/bottom, 2.2 cm left/right), `Calibri`
+    10.5 pt `Normal` typography with 1.15 line spacing and widow/orphan
+    control, plus document core properties (`title`, `author`).
+  - first-page-suppressed running header showing the study-book title on
+    continuation pages, and right-aligned OOXML `Page X of Y` (`PAGE` /
+    `NUMPAGES`) footers across all pages.
+  - anti-orphan `keep_with_next` guards on title, entry headings, timestamps,
+    labels, and sub-section headers, paired with subtle OOXML bottom divider
+    rules (`w:pBdr`) under the cover metadata banner and each entry heading.
+  - real History schema fidelity: derives `source_language → target_language`
+    directions when explicit `direction` is absent (`_docx_study_book_direction`),
+    formats ISO-8601 entry timestamps (`_docx_format_study_timestamp`), renders
+    numbered **Alternatives:** and bulleted **Notes:** with proper hanging
+    indentation (replacing the literal two-space prefix), and shows a clean
+    placeholder when exporting an empty list.
+- `tests/test_v208_docx_study_book_polish.py` (8 deterministic offline tests)
+  covering direction resolution, ISO timestamp formatting, page setup,
+  typography, running headers, OOXML page-number fields, anti-orphan
+  `keep_with_next` guards, bottom borders, hanging-indent Alternatives and
+  Notes, empty-book output, minimal-stub safety, `APP_VERSION == "2.08"`,
+  and the 12-constant `WATCH_GATE_*` freeze guard.
+
+### Changed
+- Bumped `APP_VERSION` from `"2.07"` to `"2.08"`.
+
 ## [2.07] - 2026-12-20
 
 ### Added

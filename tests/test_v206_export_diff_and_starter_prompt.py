@@ -200,7 +200,7 @@ class TestExportDiffCopyMarkdownAndClipboardFeedback(unittest.TestCase):
 
 class TestV206Invariants(unittest.TestCase):
     def test_app_version_is_206(self):
-        self.assertEqual(plume.APP_VERSION, "2.07")
+        self.assertEqual(plume.APP_VERSION, "2.08")
 
     def test_watch_gate_constants_remain_frozen(self):
         expected = {
