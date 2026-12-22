@@ -129,7 +129,7 @@ except Exception:  # pragma: no cover
 # ===========================================================================
 
 APP_NAME = "Plume"
-APP_VERSION = "2.08"
+APP_VERSION = "2.09"
 APP_TITLE = "Plume \u2014 French \u2194 English conversation helper"
 # Ensure this release metadata aligns with COPYRIGHT and LICENSE.
 APP_COPYRIGHT = (
@@ -5930,6 +5930,10 @@ def _docx_add_page_number_field(paragraph) -> None:
     def _append_field(instr: str) -> None:
         fld = OxmlElement("w:fldSimple")
         fld.set(qn("w:instr"), instr)
+        # Viewers style the computed number from the field's own result run.
+        result = paragraph.add_run("1")
+        _docx_set_run_style(result, name="Calibri", size_pt=9, rgb=_DOCX_MUTED_RGB)
+        fld.append(result._r)
         p_elm.append(fld)
 
     r_page = paragraph.add_run("Page ")
@@ -6053,10 +6057,10 @@ def export_history_to_docx(
             _docx_set_run_style(sit_lbl, rgb=_DOCX_LABEL_RGB, bold=True)
             sit_para.add_run(situation)
 
+        # End the keep-with-next chain here. A chain longer than a page strands
+        # the entry heading and leaves large gaps.
         src_para = doc.add_paragraph()
-        _docx_apply_paragraph_style(
-            src_para, space_before=0, space_after=3, keep_with_next=True
-        )
+        _docx_apply_paragraph_style(src_para, space_before=0, space_after=3)
         src_lbl = src_para.add_run("Source: ")
         _docx_set_run_style(src_lbl, rgb=_DOCX_LABEL_RGB, bold=True)
         src_para.add_run(_docx_safe_text(entry.get("source_text") or ""))
@@ -6073,12 +6077,7 @@ def export_history_to_docx(
                     notes.append(cleaned_note)
 
         main_para = doc.add_paragraph()
-        _docx_apply_paragraph_style(
-            main_para,
-            space_before=0,
-            space_after=4,
-            keep_with_next=bool(variations or notes),
-        )
+        _docx_apply_paragraph_style(main_para, space_before=0, space_after=4)
         main_lbl = main_para.add_run("Main translation: ")
         _docx_set_run_style(main_lbl, rgb=_DOCX_LABEL_RGB, bold=True)
         main_para.add_run(_docx_safe_text(entry.get("main_translation") or ""))
@@ -6096,17 +6095,17 @@ def export_history_to_docx(
                     vp,
                     space_before=0,
                     space_after=2,
-                    left_indent=22,
-                    first_line_indent=-12,
+                    left_indent=28,
+                    first_line_indent=-18,
                 )
                 trans = _docx_safe_text(var.get("translation") or "")
                 meaning = _docx_safe_text(var.get("english_meaning_check") or "")
                 if meaning:
-                    vp.add_run("{}. {} ".format(v_idx, trans))
+                    vp.add_run("{}.\t{} ".format(v_idx, trans))
                     m_run = vp.add_run("\u2014 {}".format(meaning))
                     _docx_set_run_style(m_run, rgb=_DOCX_MUTED_RGB, italic=True)
                 else:
-                    vp.add_run("{}. {}".format(v_idx, trans))
+                    vp.add_run("{}.\t{}".format(v_idx, trans))
 
         if notes:
             notes_hdr = doc.add_paragraph()
@@ -6121,10 +6120,10 @@ def export_history_to_docx(
                     np,
                     space_before=0,
                     space_after=2,
-                    left_indent=22,
-                    first_line_indent=-10,
+                    left_indent=28,
+                    first_line_indent=-18,
                 )
-                np.add_run("\u2022 {}".format(note_text))
+                np.add_run("\u2022\t{}".format(note_text))
 
     directory = os.path.dirname(os.path.abspath(path)) or "."
     os.makedirs(directory, exist_ok=True)

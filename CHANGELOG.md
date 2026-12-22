@@ -12,6 +12,24 @@ This file was started on 22 November 2026 from the git commit subjects on
 
 ## [Unreleased]
 
+## [2.09] - 2026-12-22
+
+### Fixed
+- **Word (.docx) study-book layout (`export_history_to_docx`):** three defects
+  found by rendering a multi-page v2.08 study book in WordCraft 0.19.1:
+  - entry headings stay with the start of their Source text. The
+    `keep_with_next` chain now ends at Source, so long entries no longer
+    strand a heading at the foot of a page or leave large gaps.
+  - `Page X of Y` numbers use the same 9 pt muted style as their label.
+  - wrapped lines in **Alternatives:** and **Notes:** align with the first
+    line, including two-digit alternatives.
+
+### Added
+- `tests/test_v209_docx_study_book_fixes.py` (4 deterministic offline tests).
+
+### Changed
+- Bumped `APP_VERSION` from `"2.08"` to `"2.09"`.
+
 ## [2.08] - 2026-12-20
 
 ### Added

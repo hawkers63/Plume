@@ -10,7 +10,7 @@ Covers:
   anti-orphan guards, subtle OOXML bottom borders, hanging-indent Alternatives
   and saved Notes blocks, empty-book handling, and atomic writes.
 - Graceful degradation when a minimal mock _docx.Document stub is supplied.
-- Explicit freeze guard for all 12 WATCH_GATE_* constants and APP_VERSION == "2.08".
+- Explicit freeze guard for all 12 WATCH_GATE_* constants and APP_VERSION == "2.09".
 """
 
 import os
@@ -184,8 +184,8 @@ class TestDocxStudyBookLayoutPolish(unittest.TestCase):
         )
         self.assertIn("Alternatives:", by_text)
         self.assertIn("Notes:", by_text)
-        self.assertIn("\u2022 Use 'd\u00e9placer' for a general reschedule.", by_text)
-        self.assertIn("\u2022 Use 'reporter' when moving to a later date.", by_text)
+        self.assertIn("\u2022\tUse 'd\u00e9placer' for a general reschedule.", by_text)
+        self.assertIn("\u2022\tUse 'reporter' when moving to a later date.", by_text)
         self.assertIn("2. French \u2192 English", by_text)
         self.assertIn("2026-12-20 15:02", by_text)
 
@@ -195,7 +195,6 @@ class TestDocxStudyBookLayoutPolish(unittest.TestCase):
             "\u2605 1. English \u2192 French",
             "2026-12-20 14:35",
             "Situation: Polite email to a colleague",
-            "Source: Could we move the meeting to Thursday?",
             "Alternatives:",
             "Notes:",
             "2. French \u2192 English",
@@ -212,7 +211,7 @@ class TestDocxStudyBookLayoutPolish(unittest.TestCase):
         # Alternatives use real hanging indentation rather than leading double spaces.
         alt_paras = [
             p for p in doc.paragraphs
-            if p.text.startswith("1. Est-ce qu'on peut reporter")
+            if p.text.startswith("1.\tEst-ce qu'on peut reporter")
         ]
         self.assertEqual(len(alt_paras), 1)
         alt_p = alt_paras[0]
@@ -222,7 +221,7 @@ class TestDocxStudyBookLayoutPolish(unittest.TestCase):
         self.assertIn("\u2014 Can we postpone the meeting to Thursday?", alt_p.text)
 
         # Notes also use hanging indentation and ignore blank/non-string notes.
-        note_p = by_text["\u2022 Use 'd\u00e9placer' for a general reschedule."]
+        note_p = by_text["\u2022\tUse 'd\u00e9placer' for a general reschedule."]
         self.assertGreater(note_p.paragraph_format.left_indent.pt, 0)
         self.assertLess(note_p.paragraph_format.first_line_indent.pt, 0)
         self.assertFalse(any("42" in p.text for p in doc.paragraphs))
@@ -277,8 +276,8 @@ class TestDocxStubSafety(unittest.TestCase):
 
 
 class TestVersionAndWatchGateFreeze(unittest.TestCase):
-    def test_app_version_is_208(self):
-        self.assertEqual(plume.APP_VERSION, "2.08")
+    def test_app_version_is_209(self):
+        self.assertEqual(plume.APP_VERSION, "2.09")
 
     def test_all_12_watch_gate_constants_remain_frozen(self):
         expected = {
