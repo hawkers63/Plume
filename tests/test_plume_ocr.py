@@ -185,7 +185,8 @@ class TestTesseractCall(unittest.TestCase):
     @needs_pillow
     def test_blank_path_uses_the_standard_install(self):
         runner = FakeRunner(stdout=tsv_for(["salut"]))
-        plume_ocr.read_image(chat_image(), "  ", runner=runner)
+        with mock.patch("shutil.which", return_value=None):  # not on PATH
+            plume_ocr.read_image(chat_image(), "  ", runner=runner)
         self.assertEqual(runner.calls[0][0][0], plume_ocr.DEFAULT_TESSERACT_PATH)
 
     @needs_pillow
@@ -216,8 +217,9 @@ class TestTesseractChecks(unittest.TestCase):
 
     def test_blank_path_checks_the_standard_install(self):
         seen = []
-        message = plume_ocr.check_tesseract("", runner=FakeRunner(),
-                                            isfile=lambda p: seen.append(p) or False)
+        with mock.patch("shutil.which", return_value=None):  # not on PATH
+            message = plume_ocr.check_tesseract(
+                "", runner=FakeRunner(), isfile=lambda p: seen.append(p) or False)
         self.assertEqual(seen, [plume_ocr.DEFAULT_TESSERACT_PATH])
         self.assertIn(plume_ocr.DEFAULT_TESSERACT_PATH, message)
 

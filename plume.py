@@ -129,7 +129,7 @@ except Exception:  # pragma: no cover
 # ===========================================================================
 
 APP_NAME = "Plume"
-APP_VERSION = "2.09"
+APP_VERSION = "2.10"
 APP_TITLE = "Plume \u2014 French \u2194 English conversation helper"
 # Ensure this release metadata aligns with COPYRIGHT and LICENSE.
 APP_COPYRIGHT = (
@@ -4255,8 +4255,12 @@ def autostart_command() -> str:
     """
     if getattr(sys, "frozen", False):
         return '"{}" --start-minimised'.format(sys.executable)
+    # python.exe would hold a terminal window open for as long as Plume sits in
+    # the tray, so use the windowless pythonw.exe beside it (v2.10).
+    windowless = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+    interpreter = windowless if os.path.isfile(windowless) else sys.executable
     script = os.path.abspath(__file__)
-    return '"{}" "{}" --start-minimised'.format(sys.executable, script)
+    return '"{}" "{}" --start-minimised'.format(interpreter, script)
 
 
 def set_launch_at_sign_in(enabled: bool) -> None:
@@ -20983,10 +20987,16 @@ if GUI_AVAILABLE:
 
 def main():
     if not GUI_AVAILABLE:
-        sys.stderr.write(
+        message = (
             "Plume needs CustomTkinter to run its window. Install it with:\n"
             "    pip install customtkinter>=5.2.0\n"
         )
+        if sys.stderr is not None:
+            sys.stderr.write(message)
+        elif sys.platform == "win32" and "--start-minimised" not in sys.argv:
+            # Plume.bat starts Plume without a console (v2.10). At sign-in,
+            # just exit: nobody is waiting to dismiss a message box.
+            ctypes.windll.user32.MessageBoxW(None, message, APP_NAME, 0x10)
         return 1
     guard = None
     if _single_instance_wanted():

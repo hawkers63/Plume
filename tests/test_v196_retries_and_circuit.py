@@ -17,6 +17,7 @@ import io
 import pathlib
 import sys
 import threading
+import time
 import types
 import unittest
 import urllib.error
@@ -110,10 +111,15 @@ class TestBackoffDelay(unittest.TestCase):
             self.assertLessEqual(delay, plume.HTTP_BACKOFF_BASE, junk)
 
     def test_future_http_date_gets_jitter_and_past_stays_zero(self):
-        future = email.utils.formatdate(timeval=None, usegmt=True)
-        delay = plume._backoff_delay(0, retry_after=future)
-        self.assertGreaterEqual(delay, 0.0)
-        self.assertLess(delay, 5.0)
+        future = email.utils.formatdate(timeval=time.time() + 60, usegmt=True)
+        with mock.patch.object(plume.secrets, "SystemRandom") as rng:
+            rng.return_value.uniform.return_value = 1000.0  # unmistakable
+            delay = plume._backoff_delay(0, retry_after=future)
+        rng.return_value.uniform.assert_called_once_with(
+            0.0, plume.RETRY_AFTER_JITTER_S)
+        # The header holds whole seconds; the margin allows for a slow machine.
+        self.assertGreater(delay, 1050.0)
+        self.assertLessEqual(delay, 1060.0)
         past = email.utils.formatdate(timeval=0, usegmt=True)
         self.assertEqual(plume._backoff_delay(0, retry_after=past), 0.0)
 
@@ -704,7 +710,7 @@ class TestBarCountdown(unittest.TestCase):
 
 class TestVersion(unittest.TestCase):
     def test_app_version(self):
-        self.assertEqual(plume.APP_VERSION, "2.09")
+        self.assertEqual(plume.APP_VERSION, "2.10")
 
 
 if __name__ == "__main__":

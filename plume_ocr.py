@@ -34,6 +34,7 @@ import difflib
 import math
 import os
 import re
+import shutil
 import time
 import unicodedata
 from dataclasses import dataclass
@@ -77,6 +78,9 @@ FRENCH_DATA_MISSING_MESSAGE = (
     "fra.traineddata to its tessdata folder."
 )
 TESSERACT_START_FAILED_MESSAGE = "Tesseract could not be started at {path}."
+TESSERACT_CHECK_TIMEOUT_MESSAGE = (
+    "Tesseract did not answer within {seconds:g} s. Try again in a moment."
+)
 OCR_TIMEOUT_MESSAGE = (
     "Tesseract took longer than {seconds:g} s. Try a smaller area."
 )
@@ -182,10 +186,22 @@ def coerce_area(value, screen_size=None, min_px=MIN_SELECTION_PX):
 # 3. Tesseract checks
 # ---------------------------------------------------------------------------
 
-def resolve_tesseract_path(value):
-    """The configured path, or the standard install when it is blank."""
-    text = value.strip() if isinstance(value, str) else ""
-    return text or DEFAULT_TESSERACT_PATH
+def resolve_tesseract_path(value, isfile=os.path.isfile):
+    """The configured path, without the quotes Explorer's Copy as path adds.
+
+    Blank or a bare "tesseract" means the one on PATH, then the standard
+    install, as in find_tesseract (v2.10). plume.py stores the standard path
+    for a blank setting, so PATH is also tried when nothing is there.
+    """
+    text = value.strip().strip('"').strip() if isinstance(value, str) else ""
+    if (text.casefold() not in ("", "tesseract", "tesseract.exe")
+            and (text != DEFAULT_TESSERACT_PATH or isfile(text))):
+        return text
+    on_path = shutil.which("tesseract")
+    # Full paths only: on Windows, which() looks in the current folder first.
+    if on_path and os.path.isabs(on_path):
+        return on_path
+    return DEFAULT_TESSERACT_PATH
 
 
 def check_tesseract(path, runner=None, isfile=os.path.isfile):
@@ -194,12 +210,15 @@ def check_tesseract(path, runner=None, isfile=os.path.isfile):
     Runs `tesseract --list-langs` (no shell, no console window, a timeout);
     *runner* stands in for subprocess.run in tests.
     """
-    path = resolve_tesseract_path(path)
-    if not isfile(path):
-        return TESSERACT_MISSING_MESSAGE.format(path=path)
+    path = resolve_tesseract_path(path, isfile)
+    # A path with an embedded NUL cannot exist, and isfile may raise on one.
+    if "\x00" in path or not isfile(path):
+        return TESSERACT_MISSING_MESSAGE.format(path=path.replace("\x00", ""))
     try:
         languages = _poc.Tesseract(path, timeout=CHECK_TIMEOUT,
                                    runner=runner).list_languages()
+    except _poc.OcrTimeout:
+        return TESSERACT_CHECK_TIMEOUT_MESSAGE.format(seconds=CHECK_TIMEOUT)
     except _poc.OcrError:
         return TESSERACT_START_FAILED_MESSAGE.format(path=path)
     if OCR_LANG not in languages:

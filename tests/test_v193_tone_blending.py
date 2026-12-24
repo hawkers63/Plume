@@ -105,10 +105,8 @@ class TestValidateUnchanged(unittest.TestCase):
 
     def test_legacy_saved_pair_normalises_on_load(self):
         cfg = plume.normalise_conversation_presets([
-            {"name": "Chat", "tones": ["Terse", "Reassuring"]}]) \
-            if hasattr(plume, "normalise_conversation_presets") else None
-        if cfg:
-            self.assertEqual(cfg[0]["tones"], ["Reassuring"])
+            {"name": "Chat", "tones": ["Terse", "Reassuring"]}])
+        self.assertEqual([preset["tones"] for preset in cfg], [["Reassuring"]])
 
 
 class TestReport(unittest.TestCase):
@@ -428,7 +426,7 @@ class TestToneChangeAdvisory(unittest.TestCase):
 
 class TestVersion(unittest.TestCase):
     def test_app_version(self):
-        self.assertEqual(plume.APP_VERSION, "2.09")
+        self.assertEqual(plume.APP_VERSION, "2.10")
 
 
 if __name__ == "__main__":

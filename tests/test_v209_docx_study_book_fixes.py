@@ -76,8 +76,8 @@ class TestStudyBookLayoutFixes(unittest.TestCase):
 
 
 class TestVersion(unittest.TestCase):
-    def test_app_version_is_209(self):
-        self.assertEqual(plume.APP_VERSION, "2.09")
+    def test_app_version_is_210(self):
+        self.assertEqual(plume.APP_VERSION, "2.10")
 
 
 if __name__ == "__main__":

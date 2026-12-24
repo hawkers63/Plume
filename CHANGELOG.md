@@ -12,6 +12,39 @@ This file was started on 22 November 2026 from the git commit subjects on
 
 ## [Unreleased]
 
+## [2.10] - 2026-12-24
+
+### Fixed
+- **Terminal window left open after Windows sign-in:** when Plume ran from
+  source, its sign-in entry used console `python.exe`, so a terminal window
+  stayed open for as long as Plume sat in the tray. The entry and the Explorer
+  **Send to** command now use `pythonw.exe` from the same folder. Saving
+  Settings once refreshes an entry written by an earlier version.
+- **`Plume.bat`:** starts Plume without a console and closes at once, no longer
+  waits on `pause` after an error, and passes its arguments on, for example
+  `--import "notes.docx"`. It always runs the `plume.py` beside it, and only
+  uses a Python found on `PATH`.
+- A missing CustomTkinter is reported in a message box when Plume has no
+  console. At sign-in Plume just exits.
+- **Tesseract checks (`plume_ocr.py`, `tools/ocr_poc.py`):** plain `tesseract`
+  is found on `PATH`, and so is a blank setting when Tesseract is not in its
+  standard folder. A slow check is reported as a timeout rather than a failed
+  start. A path in quotation marks is accepted, and one with an embedded NUL no
+  longer raises an unhandled error.
+- Three tests that could not fail now check OCR name folding, future
+  `Retry-After` dates and saved conversation presets.
+
+### Added
+- `tests/test_v210_launcher_and_tesseract_checks.py` (29 deterministic offline
+  tests).
+
+### Changed
+- CI installs Pillow and `python-docx`, so the image and Word (.docx) tests run
+  there too. It skipped 54 tests before.
+- The build steps in `README.md` now install everything `plume.spec` needs.
+- `tools/ocr_poc.py` now says that Plume imports it at run time.
+- Bumped `APP_VERSION` from `"2.09"` to `"2.10"`.
+
 ## [2.09] - 2026-12-22
 
 ### Fixed

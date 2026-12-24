@@ -10,7 +10,7 @@ Covers:
   anti-orphan guards, subtle OOXML bottom borders, hanging-indent Alternatives
   and saved Notes blocks, empty-book handling, and atomic writes.
 - Graceful degradation when a minimal mock _docx.Document stub is supplied.
-- Explicit freeze guard for all 12 WATCH_GATE_* constants and APP_VERSION == "2.09".
+- Explicit freeze guard for all 12 WATCH_GATE_* constants and APP_VERSION == "2.10".
 """
 
 import os
@@ -276,8 +276,8 @@ class TestDocxStubSafety(unittest.TestCase):
 
 
 class TestVersionAndWatchGateFreeze(unittest.TestCase):
-    def test_app_version_is_209(self):
-        self.assertEqual(plume.APP_VERSION, "2.09")
+    def test_app_version_is_210(self):
+        self.assertEqual(plume.APP_VERSION, "2.10")
 
     def test_all_12_watch_gate_constants_remain_frozen(self):
         expected = {

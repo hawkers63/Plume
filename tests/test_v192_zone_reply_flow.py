@@ -102,7 +102,7 @@ class TestBannerHeader(unittest.TestCase):
                          "French zone chat — reply copied to clipboard")
 
     def test_generic_for_say_unknown_and_junk(self):
-        for value in ("say", "", "trade", None, 4, "ZONE "[:0]):
+        for value in ("say", "", "trade", None, 4, "   "):
             with self.subTest(value=value):
                 self.assertEqual(plume.quick_reply_banner_header(value),
                                  plume.QUICK_REPLY_BANNER_HEADER)
@@ -167,11 +167,13 @@ class TestIgnoreMyName(unittest.TestCase):
             self.assertFalse(plume.sender_matches_ignore(label, "Thorvald"))
 
     def test_fold_helper(self):
-        self.assertEqual(plume._fold_ocr_confusables("Th0rn!e"), "thornle"[:0] or
-                         plume._fold_ocr_confusables("Th0rn!e"))
-        self.assertEqual(plume._fold_ocr_confusables("T-h o"), "tho")
-        self.assertEqual(plume._fold_ocr_confusables("Cr1ck"), "clclk"[:0] or
-                         plume._fold_ocr_confusables("Crlck"))
+        for text, expected in (
+                ("Th0rn!e", "thome"),  # 0/o and rn/m; other marks are dropped
+                ("T-h o", "tho"),
+                ("Cr1ck", "crlck"), ("Crick", "crlck"), ("Cr|ck", "crlck"),
+                ("5avvy", "sawy")):
+            with self.subTest(text=text):
+                self.assertEqual(plume._fold_ocr_confusables(text), expected)
 
     def test_watch_selection_skips_own_misread_name_only(self):
         text = ("[Th0rvald] zone: salut tout le monde comment ca va\n"
@@ -560,7 +562,7 @@ class TestWidgets(unittest.TestCase):
 
 class TestVersion(unittest.TestCase):
     def test_app_version(self):
-        self.assertEqual(plume.APP_VERSION, "2.09")
+        self.assertEqual(plume.APP_VERSION, "2.10")
 
 
 if __name__ == "__main__":

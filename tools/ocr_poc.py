@@ -6,7 +6,8 @@ Plume OCR proof of concept: how well does Tesseract read ESO chat?
 
 Copyright (c) 2026 Mark Hawksworth. All rights reserved.
 
-A measurement tool, not part of the app: plume.py does not import it. It runs
+A measurement tool that the app also relies on: plume_ocr.py imports its
+pipelines, Tesseract wrapper and TSV parser, so it must ship with Plume. It runs
 real chat crops through a matrix of Pillow preprocessing pipelines, Tesseract
 page segmentation modes and languages, scores every reading against a
 hand-typed ground truth, and writes ocr_report.md and ocr_report.csv into the
@@ -224,6 +225,8 @@ class Tesseract:
         except OSError as exc:
             raise OcrFailed("Tesseract could not be started ({0}).".format(
                 exc.strerror or exc)) from None
+        except ValueError as exc:  # an embedded NUL in the path (v2.10)
+            raise OcrFailed("Tesseract could not be started ({0}).".format(exc)) from None
         out, err = _decode(proc.stdout), _decode(proc.stderr)
         if proc.returncode != 0:
             raise OcrFailed("Tesseract exited with code {0}: {1}".format(

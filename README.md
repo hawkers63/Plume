@@ -87,7 +87,7 @@ python plume.py
 Or double-click **`Plume.bat`**. Optional frozen build (embeds `icon/icon-96.ico` as the Windows app icon):
 
 ```powershell
-pip install pyinstaller
+pip install pyinstaller pystray pillow python-docx
 pyinstaller plume.spec
 ```
 
@@ -705,7 +705,7 @@ notice.
 ## Building a Windows executable (optional)
 
 ```powershell
-pip install pyinstaller
+pip install pyinstaller pystray pillow python-docx
 pyinstaller plume.spec
 ```
 
