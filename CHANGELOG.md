@@ -12,6 +12,24 @@ This file was started on 22 November 2026 from the git commit subjects on
 
 ## [Unreleased]
 
+## [2.11] - 2026-12-24
+
+### Changed
+- **One settings folder:** Plume run from source now keeps its settings, history,
+  Watch log and debug captures in `%LOCALAPPDATA%\Plume`, like the packaged app,
+  instead of beside `plume.py`. API keys no longer sit among the source files.
+  - The first start from source moves an old `plume_config.json` and
+    `plume_history.json` across. A file already in the new folder is never
+    replaced, and the old one is then left for you to delete.
+  - The source and packaged copies now share these files, so only one runs at a
+    time. Starting the other shows the window that is already open.
+- Bumped `APP_VERSION` from `"2.10"` to `"2.11"`.
+
+### Added
+- `PLUME_CONFIG_DIR` points Plume at another settings folder, so a test run never
+  touches the real one. The full test suite uses it automatically.
+- `tests/test_v211_shared_settings_folder.py` (11 deterministic offline tests).
+
 ## [2.10] - 2026-12-24
 
 ### Fixed

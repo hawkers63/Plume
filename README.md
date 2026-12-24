@@ -130,7 +130,7 @@ On first use of Claude, Plume shows a one-time privacy notice. Open **Settings**
 | --- | --- | --- |
 | `plume_config.json` | Live settings (may hold API keys) | No (gitignored) |
 | `plume_history.json` | Optional local history | No |
-| `%LOCALAPPDATA%\Plume` | Frozen-exe config directory | No |
+| `%LOCALAPPDATA%\Plume` | Folder that holds both files, for source and exe runs | No |
 | `notes/` | Design and concept notes | Yes (selective) |
 
 ---
@@ -582,7 +582,7 @@ refused and the reading is used as it was.
 **What is kept.** Nothing is saved: the still, the crop and the reading live
 in memory and are dropped when the capture ends or you Clear. Only if you
 turn on the debug option in Settings is each captured crop kept, under
-`notes\ocr_samples\captures` (git-ignored). Suggested replies are never
+`%LOCALAPPDATA%\Plume\notes\ocr_samples\captures`. Suggested replies are never
 stored, and the remembered area is just four numbers in your config. The
 thread memory (v1.89) is never written anywhere: it is in memory only and
 goes when Plume closes.
@@ -677,13 +677,19 @@ via `/api/tags`.
 
 ## Configuration
 
-Settings are saved to `plume_config.json` (generated from defaults on first
-save). See `plume_config.example.json` for the shape. Do **not** commit your
-live file — it may contain an API key.
+Settings are saved to `%LOCALAPPDATA%\Plume\plume_config.json` (generated from
+defaults on first save), whether Plume runs **from source** or as the **frozen
+executable**. See `plume_config.example.json` for the shape. Do **not** commit or
+share your live file — it may contain an API key.
 
-- Running **from source**: the file sits beside `plume.py`.
-- Running the **frozen executable**: it is written to `%LOCALAPPDATA%\Plume`,
-  not the temporary extraction folder.
+- Before v2.11, source runs kept `plume_config.json` and `plume_history.json`
+  beside `plume.py`. The first start from source moves them across. A file
+  already in the new folder is never replaced: the old one then stays where it
+  is, and you can delete it once you no longer need it.
+- Both copies share these files, so only one runs at a time. Starting the other
+  shows the window that is already open.
+- To try something without touching your real settings, set `PLUME_CONFIG_DIR`
+  to another folder before you start Plume.
 
 Saving is atomic (temp file → flush → replace). If an existing file is damaged,
 an automatic save will **refuse to overwrite it**; use the Settings window's

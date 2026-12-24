@@ -433,7 +433,7 @@ class TestGeminiDispatchAndFallback(unittest.TestCase):
 
 class TestV204Invariants(unittest.TestCase):
     def test_app_version_is_204(self):
-        self.assertEqual(plume.APP_VERSION, "2.10")
+        self.assertEqual(plume.APP_VERSION, "2.11")
 
     def test_watch_gate_constants_remain_frozen(self):
         expected = {

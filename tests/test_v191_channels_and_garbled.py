@@ -689,7 +689,7 @@ class TestQuietCapturePath(unittest.TestCase):
 
 class TestVersionAndExample(unittest.TestCase):
     def test_version(self):
-        self.assertEqual(plume.APP_VERSION, "2.10")
+        self.assertEqual(plume.APP_VERSION, "2.11")
 
     def test_example_config_lists_the_new_keys(self):
         example = json.loads((ROOT / "plume_config.example.json").read_text(encoding="utf-8"))

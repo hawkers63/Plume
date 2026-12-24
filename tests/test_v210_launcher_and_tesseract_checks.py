@@ -315,8 +315,8 @@ class TestReadImagePaths(unittest.TestCase):
 
 
 class TestVersionAndFreeze(unittest.TestCase):
-    def test_app_version_is_210(self):
-        self.assertEqual(plume.APP_VERSION, "2.10")
+    def test_app_version_is_211(self):
+        self.assertEqual(plume.APP_VERSION, "2.11")
 
     def test_all_12_watch_gate_constants_remain_frozen(self):
         expected = {

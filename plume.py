@@ -129,7 +129,7 @@ except Exception:  # pragma: no cover
 # ===========================================================================
 
 APP_NAME = "Plume"
-APP_VERSION = "2.10"
+APP_VERSION = "2.11"
 APP_TITLE = "Plume \u2014 French \u2194 English conversation helper"
 # Ensure this release metadata aligns with COPYRIGHT and LICENSE.
 APP_COPYRIGHT = (
@@ -3109,17 +3109,41 @@ APPEARANCE_MODE = "dark"
 COLOR_THEME = "blue"
 
 
+def _config_dir_override() -> str:
+    """The folder named by PLUME_CONFIG_DIR, or "" when it is not set."""
+    return os.environ.get("PLUME_CONFIG_DIR", "").strip().strip('"')
+
+
 def config_dir() -> str:
     """Return the directory the live configuration file lives in.
 
-    When frozen with PyInstaller the executable runs from a temporary folder,
-    so configuration is written to %LOCALAPPDATA%\\Plume instead. When running
-    from source the file sits beside this module.
+    %LOCALAPPDATA%\\Plume for the packaged app and, since v2.11, for source
+    runs too, so API keys are never kept among the source files.
+    PLUME_CONFIG_DIR keeps a test run away from the real settings.
     """
-    if getattr(sys, "frozen", False):
-        base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
-        return os.path.join(base, APP_NAME)
-    return os.path.dirname(os.path.abspath(__file__))
+    override = _config_dir_override()
+    if override:
+        return os.path.abspath(override)
+    base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    return os.path.join(base, APP_NAME)
+
+
+def adopt_old_source_files() -> None:
+    """Move settings and history that source runs kept beside plume.py (v2.11).
+
+    A file already in config_dir() always wins. The old one is then left
+    alone, because only the user can say whether it is still needed.
+    """
+    if getattr(sys, "frozen", False) or _config_dir_override():
+        return
+    old_dir = os.path.dirname(os.path.abspath(__file__))
+    for name in (CONFIG_FILENAME, HISTORY_FILENAME):
+        old = os.path.join(old_dir, name)
+        new = os.path.join(config_dir(), name)
+        if os.path.isfile(old) and not os.path.exists(new):
+            with contextlib.suppress(OSError):  # the old file is still there
+                os.makedirs(config_dir(), exist_ok=True)
+                shutil.move(old, new)
 
 
 def resource_dir() -> str:
@@ -21004,6 +21028,7 @@ def main():
         if not guard.acquire():
             guard.signal_existing()  # v1.81: show the running window instead
             return 0
+    adopt_old_source_files()  # before the window loads the settings
     app = PlumeApp()
     app._single_instance = guard
     try:
